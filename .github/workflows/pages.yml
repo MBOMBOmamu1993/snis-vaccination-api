@@ -57,6 +57,32 @@ jobs:
           rsync -a --exclude='monthly/' --exclude='*.ndjson' docs/ _site/
           echo "Taille du site :" && du -sh _site
 
+      - name: Accès suspendu (tableau de bord masqué le 09/12/2026)
+        # Demande du propriétaire (09/12/2026) : le tableau de bord ne doit plus être accessible.
+        # Seule la page index.html est remplacée ; les données (data*/dashboard, ou_map,
+        # cibles_ajustees, config) restent publiées : l'Évaluation AT et la Supervision
+        # conjointe les lisent. Pour rétablir le tableau de bord : supprimer cette étape.
+        run: |
+          cat > _site/index.html <<'HTML'
+          <!DOCTYPE html>
+          <html lang="fr">
+          <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <meta name="robots" content="noindex, nofollow">
+          <title>Accès suspendu</title>
+          <style>
+          body{font-family:Arial,sans-serif;background:#f4f6fb;color:#1f2a44;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0}
+          main{background:#fff;border-top:6px solid #2b3a8c;padding:32px 40px;max-width:520px;text-align:center;box-shadow:0 2px 8px rgba(0,0,0,.08)}
+          h1{font-size:22px;margin:0 0 12px}
+          p{margin:0;line-height:1.5}
+          </style>
+          </head>
+          <body><main><h1>Accès suspendu</h1><p>Ce tableau de bord n'est pas accessible pour le moment.</p></main></body>
+          </html>
+          HTML
+          echo "index.html remplacé par la page « Accès suspendu »"
+
       - name: Upload artifact Pages
         uses: actions/upload-pages-artifact@v3
         with:
