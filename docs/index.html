@@ -2123,6 +2123,9 @@
         function tr(s, n) { return s && s.length > n ? s.substr(0, n - 1) + '…' : s; }
         function E(tag, cls, html) { var e = document.createElement(tag); if (cls) e.className = cls; if (html !== undefined) e.innerHTML = html; return e; }
         function isRep(r) { return r.completude > 0; }
+        /* Rapport de vaccination ATTENDU ce mois-là (n > 0) : seules ces lignes
+           entrent dans la complétude, la promptitude et le % rapportage. */
+        function isExp(r) { return r._n > 0; }
         function isVAP(r) { return r.isVAP; }
         function obAg(r) { return isVAP(r) ? AG.concat(AG_VAP) : AG; }
         function obTotal(r) { return obAg(r).length; }
@@ -3774,7 +3777,9 @@
                 azs = {};
                 (S.data || []).forEach(function (r) { if (f.antenne.indexOf(r.antenne) >= 0 && r.org3) azs[r.org3] = 1; });
             }
-            var zsS = {}, asS = {}, fo = 0;
+            var zsS = {}, asS = {}, fo = 0, foVac = 0, hasVac = false;
+            /* « Vac » = "AAAAMM-AAAAMM" : mois où la FOSA doit rapporter la vaccination */
+            var pers = (f.period && f.period.length) ? f.period : uv(S.data || [], function (r) { return r.period; });
             for (var uid in om) {
                 var v = om[uid]; if (!v) continue;
                 if (f.province && v.Org2 !== f.province) continue;
@@ -3783,15 +3788,20 @@
                 if (f.as && f.as.length && f.as.indexOf(v.Org4) < 0) continue;
                 if (f.fosa && f.fosa.length && f.fosa.indexOf(v.Org5) < 0) continue;
                 fo++;
+                if (v.Vac !== undefined) {
+                    hasVac = true;
+                    var vp = v.Vac ? v.Vac.split('-') : null;
+                    if (vp && pers.some(function (m) { return m >= vp[0] && m <= vp[1]; })) foVac++;
+                }
                 if (v.Org3) zsS[v.Org3] = 1;
                 if (v.Org3 || v.Org4) asS[(v.Org3 || '') + '|' + (v.Org4 || '')] = 1;
             }
-            return { zs: Object.keys(zsS).length, as: Object.keys(asS).length, fosa: fo };
+            return { zs: Object.keys(zsS).length, as: Object.keys(asS).length, fosa: fo, fosaVac: hasVac ? foVac : fo };
         }
 
         function rP1(c) {
 
-            var D = S.flt, AD = S.data, mos = uv(D, function (r) { return r.period; }).sort(), rep = D.filter(isRep), nT = D.length, nNR = nT - rep.length;
+            var D = S.flt.filter(isExp), AD = S.data, mos = uv(D, function (r) { return r.period; }).sort(), rep = D.filter(isRep), nT = D.length, nNR = nT - rep.length;
 
             var pR = pct(rep.length, nT);
             var aE = rep.length ? rep.reduce(function (s, r) { return s + exh(r); }, 0) / rep.length : 0;
@@ -3799,10 +3809,10 @@
                FOSA×mois : rep.length sur-compte dès que plusieurs mois sont
                sélectionnés). Non-rapportantes et % rapportage se calculent sur le
                RÉFÉRENTIEL DHIS2 (ou_map), mis à jour dès son chargement. */
-            var fosaRap = uv(rep, function (r) { return r.org5; }).length;
+            var fosaRap = uv(rep, function (r) { return r.org5 ? r.org3 + '|' + r.org4 + '|' + r.org5 : ''; }).length; /* homonymes entre ZS/AS = FOSA distinctes */
             c.appendChild(E('div', 'kr',
                 '<div class="kc gn"><div class="kv">' + fosaRap + '</div><div class="kl">FOSA rapportantes</div></div>' +
-                '<div class="kc rd"><div class="kv" id="kcFosaNR">…</div><div class="kl">FOSA non-rapportantes</div></div>' +
+                '<div class="kc rd"><div class="kv" id="kcFosaNR">…</div><div class="kl">FOSA attendues non-rapportantes</div></div>' +
                 '<div class="kc bl"><div class="kv" id="kcPctRap">…</div><div class="kl">% rapportage</div></div>' +
                 '<div class="kc or" title="Complétude des ' + AG.length + ' antigènes obligatoires rapportés : proportion moyenne de variables renseignées par les FOSA rapportantes."><div class="kv">' + aE.toFixed(1) + '%</div><div class="kl">Complétude des antigènes obligatoires rapportés</div></div>' +
                 '<div class="kc" style="--kc1:#0d47a1;--kc2:#0d47a1" title="Nombre d\'aires de santé de la sélection selon le référentiel DHIS2 (organisationUnits, basé UID — inclut celles sans données rapportées)."><div class="kv" id="kcAsExp">…</div><div class="kl">Aires de Santé (référentiel DHIS2)</div></div>' +
@@ -3826,15 +3836,15 @@
                 var exp = _ouExpected(om);
                 var eNR = document.getElementById('kcFosaNR'), ePR = document.getElementById('kcPctRap');
                 var eAS = document.getElementById('kcAsExp'), eFO = document.getElementById('kcFosaExp');
-                if (eNR) eNR.textContent = exp.fosa ? Math.max(0, exp.fosa - fosaRap) : nNR;
-                if (ePR) ePR.textContent = (exp.fosa ? (fosaRap / exp.fosa * 100) : pR).toFixed(1) + '%';
+                if (eNR) eNR.textContent = exp.fosaVac ? Math.max(0, exp.fosaVac - fosaRap) : nNR;
+                if (ePR) ePR.textContent = (exp.fosaVac ? (fosaRap / exp.fosaVac * 100) : pR).toFixed(1) + '%';
                 if (eAS) eAS.textContent = exp.as || '—';
                 if (eFO) eFO.textContent = exp.fosa || '—';
                 lvDefs.forEach(function (lv, idx) {
                     if (!lv.xp) return;
                     var g = grp(D, lv.k), n = Object.keys(g).filter(Boolean).length;
                     var sp = document.getElementById('cpExp' + idx);
-                    if (sp && n) sp.textContent = ' — ' + n + ' avec données / ' + (exp[lv.xp] || '—') + ' attendues (DHIS2)';
+                    if (sp && n) sp.textContent = ' — ' + n + ' avec données / ' + (exp[lv.xp === 'fosa' ? 'fosaVac' : lv.xp] || '—') + ' attendues (DHIS2)';
                 });
             });
 
@@ -3859,7 +3869,7 @@
                 return true;
             });
             var bMRap = grp(_fltNoP, function (r) { return r.period; });
-            var pM = mosRap.map(function (m) { var d = (bMRap[m] || []); var r2 = d.filter(isRep).length; return d.length ? (r2 / d.length * 100) : 0; });
+            var pM = mosRap.map(function (m) { var d = (bMRap[m] || []).filter(isExp); var r2 = d.filter(isRep).length; return d.length ? (r2 / d.length * 100) : 0; });
             var lb2 = E('div', 'cb'); lb2.innerHTML = '<h4>📈 % rapportage par mois</h4><div style="position:relative;height:280px"><canvas id="pMC"></canvas></div>'; c.appendChild(lb2);
             setTimeout(function () {
                 var x = document.getElementById('pMC'); if (!x) return;
@@ -5800,8 +5810,9 @@
             /* ── a) Cards indicateurs clés ── */
             var nF = uv(D, function (r) { return r.org5; }).length;
             var rep = D.filter(isRep), nT = D.length;
-            var comp = nT > 0 ? af(D, 'completude') : 0;
-            var prompt2 = nT > 0 ? af(D, 'promptitude') : 0;
+            var DE = D.filter(isExp);
+            var comp = af(DE, 'completude');
+            var prompt2 = af(DE, 'promptitude');
             var sfp = sf(D, 'seances_fixes_prevues'), sfr = sf(D, 'seances_fixes_realisees');
             var sap = sf(D, 'seances_avancees_prevues'), sar = sf(D, 'seances_avancees_realisees');
             var smp = sf(D, 'seances_mobiles_prevues'), smr = sf(D, 'seances_mobiles_realisees');
