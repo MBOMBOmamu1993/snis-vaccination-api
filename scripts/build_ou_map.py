@@ -15,6 +15,11 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 
+# Formulaire qui porte la vaccination : « B- Services Secondaires-Edition 2025 ».
+# Même UID que la complétude / promptitude dans fetch_dhis2_*.py.
+VACC_DATASET = "E4BX1ea2iDJ"
+
+
 @dataclass
 class Dhis2Client:
     base_url: str
@@ -87,11 +92,18 @@ class Dhis2Client:
         params = {
             "filter": f"level:eq:{level}",
             "paging": "false",
-            "fields": "id,name,level,path",
+            "fields": "id,name,level,path,openingDate,closedDate",
         }
         data = self._get("api/organisationUnits.json", params)
         units = data.get("organisationUnits") or []
         return units if isinstance(units, list) else []
+
+    def dataset_org_units(self, dataset_uid: str) -> set:
+        data = self._get(
+            f"api/dataSets/{dataset_uid}.json",
+            {"fields": "organisationUnits[id]"},
+        )
+        return {str(o.get("id")) for o in (data.get("organisationUnits") or []) if o.get("id")}
 
 
 def build_all_units(client: Dhis2Client) -> Dict[str, dict]:
@@ -172,6 +184,40 @@ def build_ou_map_as(all_units: Dict[str, dict]) -> Dict[str, Dict[str, str]]:
         }
 
     return out
+
+
+def _ym(date: Any, default: str) -> str:
+    s = str(date or "")
+    return s[:4] + s[5:7] if len(s) >= 7 else default
+
+
+def add_vacc_expectation(
+    fosa_map: Dict[str, Dict[str, str]],
+    as_map: Dict[str, Dict[str, str]],
+    all_units: Dict[str, dict],
+    assigned: set,
+) -> None:
+    """Ajoute « Vac » = "AAAAMM-AAAAMM", mois où un rapport de vaccination est attendu.
+
+    Règle du DHIS2 (EXPECTED_REPORTS) : FOSA assignée au formulaire ET ouverte
+    pendant le mois. "" = jamais attendue. Une AS est attendue dès qu'une de ses
+    FOSA l'est.
+    """
+    as_span: Dict[str, List[str]] = {}
+    for ou_id, row in fosa_map.items():
+        if ou_id not in assigned:
+            row["Vac"] = ""
+            continue
+        ou = all_units[ou_id]
+        a, b = _ym(ou.get("openingDate"), "000000"), _ym(ou.get("closedDate"), "999999")
+        row["Vac"] = f"{a}-{b}"
+        ids = [p for p in str(ou.get("path") or "").split("/") if p]
+        if len(ids) >= 2:
+            cur = as_span.get(ids[-2])
+            as_span[ids[-2]] = [min(cur[0], a), max(cur[1], b)] if cur else [a, b]
+    for ou_id, row in as_map.items():
+        span = as_span.get(ou_id)
+        row["Vac"] = f"{span[0]}-{span[1]}" if span else ""
 
 
 def write_gz_json(path: Path, obj: object) -> None:
@@ -274,6 +320,13 @@ def main() -> int:
         fosa_map = build_ou_map_fosa(all_units)
         as_map = build_ou_map_as(all_units)
         zs_map = build_ou_map_zs(all_units)
+
+        # Sans cette liste, on garde les cartes en cache (except ci-dessous) plutôt
+        # que de publier une carte sans « Vac », qui fausserait la complétude.
+        assigned = client.dataset_org_units(VACC_DATASET)
+        if not assigned:
+            raise RuntimeError(f"dataset {VACC_DATASET}: no organisation unit assigned")
+        add_vacc_expectation(fosa_map, as_map, all_units, assigned)
 
         if not fosa_map:
             raise RuntimeError("build_ou_map_fosa returned empty mapping")
