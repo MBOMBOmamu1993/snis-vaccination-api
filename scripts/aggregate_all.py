@@ -377,11 +377,25 @@ def finalize_row(key, g, fields, agg_keys):
     n = g["n"]
     d["n"] = n
     d["rap"] = g["rap"]
-    d["comp"] = round(g["sum_comp"] / n, 2) if n > 0 else 0
-    d["prompt"] = round(g["sum_prompt"] / n, 2) if n > 0 else 0
+    # n = rapports ATTENDUS ; aucun attendu -> taux null (et non 0 %)
+    d["comp"] = round(g["sum_comp"] / n, 2) if n > 0 else None
+    d["prompt"] = round(g["sum_prompt"] / n, 2) if n > 0 else None
     for k in agg_keys:
         if k in g: d[k] = round(g[k], 2)
     return d
+
+def is_expected(meta, ym, comp):
+    """Un rapport de vaccination est-il attendu de cette entité ce mois-là ?
+
+    « Vac » ("AAAAMM-AAAAMM", "" = jamais) vient de build_ou_map.py. Une entité qui
+    a rapporté compte toujours ; sans « Vac » (ancienne carte), tout est compté.
+    """
+    if comp > 0: return True
+    vac = meta.get("Vac")
+    if vac is None: return True
+    if not vac: return False
+    start, end = vac.split("-")
+    return start <= ym <= end
 
 def update_totals(agg_dict, key, g, agg_keys):
     if key not in agg_dict:
@@ -503,11 +517,14 @@ def process_level(level_cfg, ant_rules):
                         if key not in prov_agg:
                             prov_agg[key] = {"n": 0, "rap": 0, "sum_comp": 0.0, "sum_prompt": 0.0}
                         g = prov_agg[key]
-                        g["n"] += 1
+                        # Une FOSA non attendue garde ses doses mais ne compte pas
+                        # dans la complétude / promptitude.
                         comp = nv(row, "Compl_tude")
-                        if comp > 0: g["rap"] += 1
-                        g["sum_comp"] += comp
-                        g["sum_prompt"] += nv(row, "Promptitude")
+                        if is_expected(meta, ym, comp):
+                            g["n"] += 1
+                            if comp > 0: g["rap"] += 1
+                            g["sum_comp"] += comp
+                            g["sum_prompt"] += nv(row, "Promptitude")
                         for k, val in sums.items():
                             g[k] = g.get(k, 0.0) + val
                         
@@ -565,7 +582,7 @@ def process_level(level_cfg, ant_rules):
                 d_key = {f: key[i] for i, f in enumerate(fields)}
                 entity = d_key.get(level_cfg["heatmap_entity"], "")
                 ym = d_key.get("_YM", "")
-                if entity and ym:
+                if entity and ym and g["n"] > 0:
                     hm_data[entity][ym] = 1 if g["rap"] > 0 else 0
             fname = slug(p_name) + ".json.gz"
             write_json_gz(hm_dir / fname, hm_data)
