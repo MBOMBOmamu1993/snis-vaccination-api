@@ -20,6 +20,7 @@ const FILES = [
   ["docs/data/ia/uid_catalogue_kasavubu_2026.json", "dist/data/ia/uid_catalogue_kasavubu_2026.json"],
   ["docs/.nojekyll", "dist/.nojekyll"],
   ["docs/mashako-assets", "dist/mashako-assets"],
+  ["docs/lib", "dist/lib"],
 ];
 
 await rm(DIST, { recursive: true, force: true });

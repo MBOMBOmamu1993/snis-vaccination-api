@@ -5,19 +5,21 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1.0" />
     <title>Dashboard PEV de routine – RDC</title>
-    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
-    <script src="https://cdn.plot.ly/plotly-2.35.0.min.js"></script>
+    <!-- Bibliothèques servies par le site lui-même : un blocage de jsDelivr, constaté le
+         27/12/2026, vidait la page. Mêmes fichiers que les paquets officiels. -->
+    <script src="lib/chart-4.4.4.js"></script>
+    <script src="lib/plotly-2.35.0.js"></script>
     <!-- Bibliothèques pour les exports PDF et PowerPoint -->
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/gh/gitbrent/PptxGenJS@3.12.0/dist/pptxgen.bundle.js"></script>
+    <script src="lib/html2pdf-0.10.1.js"></script>
+    <script src="lib/pptxgen-3.12.0.js"></script>
     <!-- html2canvas : capture des visuels Mashako à l'identique pour l'export PPTX -->
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+    <script src="lib/html2canvas-1.4.1.js"></script>
     <!-- JSZip : remplissage du canevas PPTX existant (diapos 10–12) en conservant son design -->
-    <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/pako@2.1.0/dist/pako.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/vega@5"></script>
-    <script src="https://cdn.jsdelivr.net/npm/vega-lite@5"></script>
-    <script src="https://cdn.jsdelivr.net/npm/vega-embed@6"></script>
+    <script src="lib/jszip-3.10.1.js"></script>
+    <script src="lib/pako-2.1.0.js"></script>
+    <script src="lib/vega-5.33.1.js"></script>
+    <script src="lib/vega-lite-5.23.0.js"></script>
+    <script src="lib/vega-embed-6.29.0.js"></script>
     <style>
         * {
             margin: 0;
@@ -1327,6 +1329,10 @@
         .pev-avis { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin: 0 0 14px; padding: 12px 16px; background: #fff3e0; border: 1px solid #ffb74d; border-left: 5px solid #e65100; border-radius: 8px; color: #333; font-size: 14px; line-height: 1.55; }
         .pev-avis > div { flex: 1 1 300px; min-width: 0; }
         .pev-avis b { color: #b23c00; }
+        /* Message d'attente pendant le chargement des données */
+        .pev-attente { padding: 56px 20px; text-align: center; color: #555; font-size: 14px; line-height: 1.6; background: #fff; border: 1px solid #dfe3ee; border-radius: 8px; }
+        .pev-attente b { display: block; margin-bottom: 6px; color: #1a237e; font-size: 18px; }
+        .pev-attente .pev-back { margin-top: 16px; }
         .pev-subtabs { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 4px; margin: 16px 0; border-bottom: 1px solid #dee2e6; }
         .pev-subtabs .st-i { margin-bottom: -1px; display: inline-flex; align-items: center; gap: 6px; padding: 8px 12px; border: none; border-bottom: 3px solid transparent; background: none; color: #1a237e; font: 400 14.5px var(--pev-font); text-align: left; cursor: pointer; transition: border-color .3s; }
         .pev-subtabs .st-i:hover { border-bottom-color: #ff7f0e; }
@@ -2234,6 +2240,18 @@
             return d;
         }
 
+        /* Page ouverte avant l'arrivée des données : un message, jamais des zéros. */
+        function rAttente(ct) {
+            var d = E('div', 'pev-attente', S.echec
+                ? '<b>Les données n\'ont pas pu être chargées.</b>Vérifiez votre connexion, puis réessayez.<br>'
+                : '<b>Chargement des données…</b>Les chiffres s\'afficheront ici dès que le téléchargement sera terminé. Sur une connexion lente, cela peut prendre une minute.');
+            if (S.echec) {
+                var b = E('button', 'pev-back', 'Réessayer'); b.type = 'button'; b.onclick = function () { location.reload(); };
+                d.appendChild(b);
+            }
+            ct.appendChild(d);
+        }
+
         /* ═══ DEFAULT PERIOD ═══ */
         function getDefaultPeriod(months) {
             if (!months || !months.length) return [];
@@ -2308,30 +2326,34 @@
                 S.meta = mR;
                 DATA_VER = (mR && mR.generated_at) || '';
                 _idbPurgeOld(mR && mR.generated_at); /* Supprime les caches de versions antérieures */
-                var [pR, zR, hmR, fosaR, asR, asLogIdx] = await Promise.all([
+                var pZS = fetchGzip(BASE + '/by_zs.json.gz');
+                pZS.catch(function () { }); /* l'erreur est traitée au await plus bas */
+                var [pR, hmR, fosaR, asR, asLogIdx] = await Promise.all([
                     fetchGzip(BASE + '/by_province.json.gz'),
-                    fetchGzip(BASE + '/by_zs.json.gz'),
                     fetchGzip(BASE + '/heatmap/manifest.json.gz').catch(function () { return {}; }),
                     fetchGzip(BASE + '/by_fosa/manifest.json.gz').catch(function () { return {}; }),
                     fetchGzip(BASE + '/by_as/manifest.json.gz').catch(function () { return {}; }),
                     fetchGzip('./data_as/dashboard/by_as/manifest.json.gz').catch(function () { return {}; })
                 ]);
                                 sp(40, 'Parsing...');
-                var byZS = zR;
-
                 S.hmIndex = hmR;
                 S.fosaIndex = fosaR;
                 S.asIndex = asR;
                 S.hmCache = {}; S.fosaCache = {}; S.asCache = {};
-                S.fosaTCache = {}; S.asTCache = {}; S.zsFiltCache = {};
-
-                sp(55, 'Transformation ZS...');
-                S.zsData = byZS.map(transformRecord);
-                S.data = S.zsData;
+                S.fosaTCache = {}; S.asTCache = {};
 
                 /* Index pour données logistiques AS (agrégation indépendante) */
                 S.asLogIndex = asLogIdx || {};
                 S.asLogCache = {}; S.asLogTCache = {};
+
+                /* by_zs pèse 15 Mo : la province d'ouverture se charge en même temps. */
+                var pProv = loadProvinceData((S.meta.provinces || []).slice().sort()[0]).catch(function () { });
+                var byZS = await pZS; await pProv;
+                S.zsFiltCache = {};
+
+                sp(55, 'Transformation ZS...');
+                S.zsData = byZS.map(transformRecord);
+                S.data = S.zsData;
 
                 if (byZS.length > 0) {
                     console.log('=== PREMIER ENREGISTREMENT by_zs ===');
@@ -2374,7 +2396,7 @@
                                 sp(100, _topBarText(), '⚡ Prêt en ' + dt + 's');
 
             } catch (e) {
-                console.error(e); sp(0, '❌ ' + e.message, '❌ Erreur');
+                console.error(e); sp(0, '❌ ' + e.message, '❌ Erreur'); S.echec = true;
                 document.getElementById('DB').innerHTML = '<div style="text-align:center;padding:60px;color:#d62728"><h3>❌ Erreur</h3><p>' + e.message + '</p></div>';
             }
         }
@@ -3790,7 +3812,7 @@
             var db = document.getElementById('DB'); db.innerHTML = '';
             var tab = TABS[S.tab], pg = tab.pp[S.pg];
             db.classList.toggle('ia-mode', tab.id === 'ia');
-            var _ctxParts = ['Province: ' + S.filters.province];
+            var _ctxParts = S.filters.province ? ['Province: ' + S.filters.province] : [];
             if (S.filters.antenne.length === 1) _ctxParts.push('Antenne: ' + S.filters.antenne[0]);
             if (S.filters.zs.length === 1) _ctxParts.push('ZS: ' + S.filters.zs[0]);
             if (S.filters.as.length === 1) _ctxParts.push('AS: ' + S.filters.as[0]);
@@ -3803,7 +3825,8 @@
             var _avis = /^(oqd|vacc|log)$/.test(tab.id) && _avisIncomplet();
             if (_avis) db.appendChild(_avis);
             var ct = E('div', '', ''); ct.id = 'PC'; db.appendChild(ct);
-            if (tab.id === 'oqd') { [rP1, rP2, rP3, rP4, rP5][S.pg](ct); }
+            if (!S.loaded && /^(oqd|vacc|log|dl)$/.test(tab.id)) { rAttente(ct); }
+            else if (tab.id === 'oqd') { [rP1, rP2, rP3, rP4, rP5][S.pg](ct); }
             else if (tab.id === 'vacc') { [rVac, rAnalysesCV, rAnalysesCVCompare, rAnalysesCVAjust, rCourbesCV][S.pg](ct); }
             else if (tab.id === 'log') { rLog(ct, S.pg); }
             else if (tab.id === 'dl') { rDownload(ct); }
