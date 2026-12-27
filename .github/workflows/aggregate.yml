@@ -35,8 +35,9 @@ jobs:
       github.event.workflow_run.conclusion == 'failure'
     runs-on: ubuntu-latest
     
-    # J'ai augmenté à 40 minutes car il y a maintenant 3 scripts à faire tourner l'un après l'autre
-    timeout-minutes: 40
+    # 3 scripts l'un après l'autre : 24 à 40 min par passage. À 40 min, celui du
+    # 26/12/2026 a été coupé avant de publier.
+    timeout-minutes: 90
 
     steps:
       - uses: actions/checkout@v4
