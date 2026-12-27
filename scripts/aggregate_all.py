@@ -332,6 +332,52 @@ DERIVED_SUM_SPECS = {
     "VAA_all": ["VAA_0_11","VAA_12_59"],
 }
 
+# ── Colonnes écrites par la synchro sous leur libellé DHIS2 ──
+# La table de renommage de la synchro ne donne pas de nom court à ces colonnes :
+# elles gardent leur libellé (« Penta1 12-23 mois avance ») et n'étaient donc
+# additionnées nulle part. Chez les 12-59 mois, il manquait les séances avancées,
+# tout le PCV13 et le ROTA 12-23 mois, soit environ 40 % des doses ; chez les
+# 0-11 mois, le VAP1 des équipes mobiles.
+def _add_sources(field, label, suffixes):
+    known = BASE_SUM_SPECS[field]
+    known += [c for c in (f"{label} {s}" for s in suffixes) if c not in known]
+
+_LABELS = {"BCG": "BCG", "DTC1": "Penta1", "DTC2": "Penta2", "DTC3": "Penta3"}
+_LABELS.update({v: v for v in ("VPO0", "VPO1", "VPO2", "VPO3", "VPI1", "VPI2")})
+for _f, _l in _LABELS.items():
+    _add_sources(f"{_f}_12_23", f"{_l} 12-23 mois", ("avance", "mobile2"))
+    _add_sources(f"{_f}_24_59", f"{_l} 24-59 mois", ("avance",))
+# VPO3 12-23 mois, stratégie avancée : cette colonne n'a pas même de libellé.
+BASE_SUM_SPECS["VPO3_12_23"].append("SPGaDDw2JzG.Rby9Jdri29F")
+
+for _f in ("PCV13_1", "PCV13_2", "PCV13_3"):
+    _add_sources(f"{_f}_12_23", f"{_f} 12-23 mois", ("fixe1", "fixe2", "avance", "mobile1", "mobile2"))
+    _add_sources(f"{_f}_12_23_fixe", f"{_f} 12-23 mois", ("fixe1", "fixe2"))
+    _add_sources(f"{_f}_24_59", f"{_f} 24-59 mois", ("fixe", "avance", "mobile"))
+    _add_sources(f"{_f}_24_59_fixe", f"{_f} 24-59 mois", ("fixe",))
+for _f in ("ROTA1", "ROTA2", "ROTA3"):
+    _add_sources(f"{_f}_12_23", f"{_f} 12-23 mois", ("fixe", "avance", "mobile"))
+    _add_sources(f"{_f}_12_23_fixe", f"{_f} 12-23 mois", ("fixe",))
+    _add_sources(f"{_f}_24_59", f"{_f} 24-59 mois", ("avance",))
+
+_add_sources("VAR1_12_23", "VAR1 12-23 mois", ("fixe2", "avance1", "avance2", "mobile2"))
+_add_sources("VAR1_12_23_fixe", "VAR1 12-23 mois", ("fixe2",))
+_add_sources("VAR1_24_59", "VAR1 24-59 mois", ("fixe1", "fixe2", "avance1", "avance2", "mobile1", "mobile2"))
+_add_sources("VAR1_24_59_fixe", "VAR1 24-59 mois", ("fixe1", "fixe2"))
+_add_sources("VAR2_24_59", "VAR2 24-59 mois", ("avance",))
+_add_sources("VAA_12_23", "VAA 12-23 mois", ("fixe2", "avance", "mobile2"))
+_add_sources("VAA_12_23_fixe", "VAA 12-23 mois", ("fixe2",))
+_add_sources("VAA_24_59", "VAA 24-59 mois", ("avance",))
+_add_sources("ECV_12_23", "ECV 12-23 mois", ("fixe", "mobile"))
+_add_sources("ECV_12_23_fixe", "ECV 12-23 mois", ("fixe",))
+_add_sources("VAP1_0_11", "VAP1 0-11 mois", ("mobile",))
+_add_sources("Td_total", "Td", ("1",))
+
+# Toute colonne de doses reconnue par ce motif et absente des listes est signalée
+# en fin de calcul : un nouvel oubli ne doit plus passer inaperçu.
+DOSE_COLUMN = re.compile(r"(0.11|12.23|24.59).mois.(fixe|avanc|mobile)|^Td.[1-5]$|^[A-Za-z0-9]{11}\.[A-Za-z0-9]{11}$")
+SUMMED_COLUMNS = {c for _sources in BASE_SUM_SPECS.values() for c in _sources}
+
 # ── Helpers ──
 def nv(row, field):
     v = row.get(field)
@@ -452,6 +498,7 @@ def process_level(level_cfg, ant_rules):
     all_antennes = set()
     all_months = set()
     total_records = 0
+    unread_doses = defaultdict(float)
     
     print(f"  Streaming NDJSON files...")
     for month in months_list:
@@ -483,6 +530,9 @@ def process_level(level_cfg, ant_rules):
                         ant = resolve_antenne(p_name, zs_name, ant_rules)
                         ym = period_to_ym(row.get("Period", ""))
                         
+                        for col in row.keys() - SUMMED_COLUMNS:
+                            if DOSE_COLUMN.search(col): unread_doses[col] += nv(row, col)
+
                         # Primary sums
                         sums = {}
                         for sf, sources in BASE_SUM_SPECS.items():
@@ -534,6 +584,9 @@ def process_level(level_cfg, ant_rules):
                         if ym: all_months.add(ym)
                     except: continue
         print(f"    {month}: {total_records} records processed")
+
+    for col, total in sorted(unread_doses.items()):
+        if total: print(f"  ⚠️ Colonne de doses jamais additionnée : {col} ({total:.0f})")
 
     # Global aggregation for ZS and Prov
     print(f"  Aggregating to ZS and Province levels...")
