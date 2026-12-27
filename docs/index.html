@@ -1330,7 +1330,7 @@
         .pev-avis > div { flex: 1 1 300px; min-width: 0; }
         .pev-avis b { color: #b23c00; }
         /* Message d'attente pendant le chargement des données */
-        .pev-attente { padding: 56px 20px; text-align: center; color: #555; font-size: 14px; line-height: 1.6; background: #fff; border: 1px solid #dfe3ee; border-radius: 8px; }
+        .pev-attente { padding: 56px 20px; text-align: center; color: #555; font-size: 14px; line-height: 1.6; background: #fff; border: 1px solid #dfe3ee; border-radius: 8px; position: sticky; top: 110px }
         .pev-attente b { display: block; margin-bottom: 6px; color: #1a237e; font-size: 18px; }
         .pev-attente .pev-back { margin-top: 16px; }
         .pev-subtabs { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 4px; margin: 16px 0; border-bottom: 1px solid #dee2e6; }
@@ -2242,11 +2242,12 @@
 
         /* Page ouverte avant l'arrivée des données : un message, jamais des zéros. */
         function rAttente(ct) {
+            if (S.attente && S.hPage) ct.style.minHeight = S.hPage + 'px';
             var d = E('div', 'pev-attente', S.echec
                 ? '<b>Les données n\'ont pas pu être chargées.</b>Vérifiez votre connexion, puis réessayez.<br>'
                 : '<b>Chargement des données…</b>Les chiffres s\'afficheront ici dès que le téléchargement sera terminé. Sur une connexion lente, cela peut prendre une minute.');
             if (S.echec) {
-                var b = E('button', 'pev-back', 'Réessayer'); b.type = 'button'; b.onclick = function () { location.reload(); };
+                var b = E('button', 'pev-back', 'Réessayer'); b.type = 'button'; b.onclick = function () { if (S.loaded) chargerProvince('⏳'); else location.reload(); };
                 d.appendChild(b);
             }
             ct.appendChild(d);
@@ -2397,6 +2398,7 @@
 
             } catch (e) {
                 console.error(e); sp(0, '❌ ' + e.message, '❌ Erreur'); S.echec = true;
+                if (!S.loaded) { render(); return; }
                 document.getElementById('DB').innerHTML = '<div style="text-align:center;padding:60px;color:#d62728"><h3>❌ Erreur</h3><p>' + e.message + '</p></div>';
             }
         }
@@ -2478,14 +2480,19 @@
                                                                 }
 
                                                                 /* 2) Sinon, télécharger les JSON compressés (seulement ce qui manque) */
-                                                                var promises = [];
+                                                                var promises = [], rate = 0; /* fichiers non reçus : rien n'est gardé, on pourra réessayer */
                                                                 if (!S.fosaTCache[prov] && S.fosaIndex[prov] && !S.fosaCache[prov]) {
-                                                                    promises.push(fetchGzip(BASE + '/by_fosa/' + S.fosaIndex[prov]).then(function (d) { S.fosaCache[prov] = d; }).catch(function () { }));
+                                                                    promises.push(fetchGzip(BASE + '/by_fosa/' + S.fosaIndex[prov]).then(function (d) { S.fosaCache[prov] = d; }).catch(function () { rate++; }));
                                                                 }
                                                                 if (!S.asTCache[prov] && S.asIndex[prov] && !S.asCache[prov]) {
-                                                                    promises.push(fetchGzip(BASE + '/by_as/' + S.asIndex[prov]).then(function (d) { S.asCache[prov] = d; }).catch(function () { }));
+                                                                    promises.push(fetchGzip(BASE + '/by_as/' + S.asIndex[prov]).then(function (d) { S.asCache[prov] = d; }).catch(function () { rate++; }));
+                                                                }
+                                                                /* Données logistiques AS (agrégation indépendante data_as) */
+                                                                if (!S.asLogTCache[prov] && S.asLogIndex[prov] && !S.asLogCache[prov]) {
+                                                                    promises.push(fetchGzip('./data_as/dashboard/by_as/' + S.asLogIndex[prov]).then(function (d) { S.asLogCache[prov] = d; }).catch(function () { rate++; }));
                                                                 }
                                                                 if (promises.length) await Promise.all(promises);
+                                                                if (rate) throw new Error('Téléchargement interrompu : ' + prov);
 
                                                                 /* 3) Transform + persister dans IDB (prochains refresh = instantanés) */
                                                                 if (!S.fosaTCache[prov] || !S.asTCache[prov]) await _yieldUI();
@@ -2502,24 +2509,17 @@
                                                                     if (S.asTCache[prov].length) _idbPut(kA, S.asTCache[prov]);
                                                                 }
 
-
-            S.fosaData = S.fosaTCache[prov];
-            S.asData = S.asTCache[prov];
-
-            /* Charger données logistiques AS (agrégation indépendante data_as) */
             if (!S.asLogTCache[prov]) {
-                var asLogFile = S.asLogIndex[prov];
-                if (asLogFile && !S.asLogCache[prov]) {
-                    try {
-                        var asLogRaw = await fetchGzip('./data_as/dashboard/by_as/' + asLogFile);
-                        S.asLogCache[prov] = asLogRaw || [];
-                    } catch (e) { S.asLogCache[prov] = []; }
-                }
                 var ald = S.asLogCache[prov];
                 S.asLogTCache[prov] = (ald && ald.length) ? ald.map(transformRecord) : [];
                 delete S.asLogCache[prov];
             }
-            S.asLogData = S.asLogTCache[prov] || [];
+
+            /* Une autre province a été choisie entre-temps : celle-ci reste en cache, sans s'afficher. */
+            if (S.filters.province && S.filters.province !== prov) return;
+            S.fosaData = S.fosaTCache[prov];
+            S.asData = S.asTCache[prov];
+            S.asLogData = S.asLogTCache[prov];
 
             /* Utiliser le niveau le plus fin disponible */
             if (S.fosaData.length) S.data = S.fosaData;
@@ -2532,6 +2532,26 @@
             }
 
             console.log('Province ' + prov + ': FOSA=' + S.fosaData.length + ' AS=' + S.asData.length + ' ZS=' + S.data.length);
+        }
+
+        /* Changement de province. Tant que ses données ne sont pas là : un message, ni zéros
+           ni chiffres de la province précédente. Seule la dernière demande s'affiche. */
+        var _demandeProv = 0;
+        function chargerProvince(etat) {
+            var n = ++_demandeProv, pc = document.getElementById('PC');
+            if (!S.attente) S.hPage = pc ? pc.offsetHeight : 0; /* même hauteur : la page ne remonte pas */
+            S.attente = true; S.echec = false;
+            sp(50, 'Chargement province...', etat); render();
+            return loadProvinceData(S.filters.province).then(function () {
+                if (n !== _demandeProv) return;
+                S.attente = false;
+                computeCascade(null); rFlt(); apFlt(); render();
+                sp(100, _topBarText(), '⚡ Prêt');
+            }, function (e) {
+                if (n !== _demandeProv) return;
+                console.error(e); S.echec = true;
+                sp(0, 'Téléchargement interrompu', '❌ Erreur'); render();
+            });
         }
 
         /* ═══ CASCADING FILTERS ═══ */
@@ -2721,9 +2741,7 @@
                     e.stopPropagation();
                     S.filters.province = S.vals.province[0] || '';
                     S.filters.antenne = []; S.filters.zs = []; S.filters.as = []; S.filters.fosa = [];
-                    sp(50, 'Chargement...', '⏳');
-                                        loadProvinceData(S.filters.province).then(function () { computeCascade(null); rFlt(); apFlt(); render(); sp(100, _topBarText(), '⚡ Prêt'); });
-
+                    chargerProvince('⏳');
                 };
                 plbl.appendChild(prst);
                 fg.appendChild(plbl);
@@ -2736,12 +2754,7 @@
                 sel.onchange = function () {
                     S.filters.province = sel.value;
                     S.filters.antenne = []; S.filters.zs = []; S.filters.as = []; S.filters.fosa = [];
-                    sp(50, 'Chargement province...', '⏳ Changement...');
-                                        loadProvinceData(sel.value).then(function () {
-                        computeCascade(null); rFlt(); apFlt(); render();
-                        sp(100, _topBarText(), '⚡ Prêt');
-                    });
-
+                    chargerProvince('⏳ Changement...');
                 };
                 fg.appendChild(sel); c.appendChild(fg);
             }
@@ -2789,12 +2802,7 @@
                 S.filters.period = getDefaultPeriod(S.vals.period);
                 S.filters.antigens = []; /* [] = tous les antigènes (état par défaut) */
 
-                sp(50, 'Réinitialisation...', ' ⏳');
-                                loadProvinceData(S.filters.province).then(function () {
-                    computeCascade(null); rFlt(); apFlt(); render();
-                    sp(100, _topBarText(), ' ⚡ Prêt');
-                });
-
+                chargerProvince(' ⏳');
             };
             c.appendChild(rstGlob);
 
@@ -3822,10 +3830,11 @@
             else if (S.filters.period.length > 1) { var _ps = S.filters.period.slice().sort(); _perLbl = mL(_ps[0]) + ' \u2013 ' + mL(_ps[_ps.length - 1]); }
             if (_perLbl) _ctxParts.push('P\u00e9riode: ' + _perLbl);
             db.appendChild(E('div', 'st', '<span>' + ((window.PEV_ICO && window.PEV_ICO(pg.ic)) || pg.ic) + '</span> ' + pg.t + ' <span style="font-size:11.5px;font-weight:400;color:#fff;opacity:.92;margin-left:12px">' + _ctxParts.join(' | ') + '</span>'));
-            var _avis = /^(oqd|vacc|log)$/.test(tab.id) && _avisIncomplet();
+            var _att = (!S.loaded || S.attente) && /^(oqd|vacc|log|dl)$/.test(tab.id);
+            var _avis = !_att && /^(oqd|vacc|log)$/.test(tab.id) && _avisIncomplet();
             if (_avis) db.appendChild(_avis);
             var ct = E('div', '', ''); ct.id = 'PC'; db.appendChild(ct);
-            if (!S.loaded && /^(oqd|vacc|log|dl)$/.test(tab.id)) { rAttente(ct); }
+            if (_att) { rAttente(ct); }
             else if (tab.id === 'oqd') { [rP1, rP2, rP3, rP4, rP5][S.pg](ct); }
             else if (tab.id === 'vacc') { [rVac, rAnalysesCV, rAnalysesCVCompare, rAnalysesCVAjust, rCourbesCV][S.pg](ct); }
             else if (tab.id === 'log') { rLog(ct, S.pg); }
