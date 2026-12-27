@@ -2170,7 +2170,7 @@
         /* Rapport de vaccination ATTENDU ce mois-là (n > 0) : seules ces lignes
            entrent dans la complétude, la promptitude et le % rapportage. */
         function isExp(r) { return r._n > 0; }
-        function isVAP(r) { return r.isVAP; }
+        function isVAP(r) { return r.isVAP || _computeIsVAP(r.org2, r.period); }
         function obAg(r) { return isVAP(r) ? AG.concat(AG_VAP) : AG; }
         function obTotal(r) { return obAg(r).length; }
         function cntRens(r) { var c = 0; obAg(r).forEach(function (a) { if ((Number(r[a + '_f']) || 0) > 0) c++; }); return c; }
@@ -2320,8 +2320,13 @@
         /* ═══ TRANSFORM RECORD ═══ */
                 /* Cache isVAP par nom de province (normalisation coûteuse exécutée 1 seule fois) */
                     var _isVAPCache = {};
-                    function _computeIsVAP(prov) {
+                    function _computeIsVAP(prov, ym) {
                         if (!prov) return false;
+                        var debut = (S.vapDepuis || {})[prov]; /* province absente de la liste, déduite des données */
+                        if (debut) { /* sans mois précisé : le plus récent de la période choisie */
+                            ym = ym || (S.filters.period || []).slice().sort().pop();
+                            return !ym || ym >= debut;
+                        }
                         if (_isVAPCache.hasOwnProperty(prov)) return _isVAPCache[prov];
                         var rNorm = prov.toLowerCase().replace(/[\s-]/g, '').replace(/[éèêë]/g, 'e');
                         var res = C.VAP_PROV.some(function (p) {
@@ -2330,6 +2335,28 @@
                         });
                         _isVAPCache[prov] = res;
                         return res;
+                    }
+                    /* VAP_PROV est une liste écrite à la main : le VAP a gagné d'autres provinces depuis, et la
+                       page cachait leurs doses. On les déduit des données, avec la règle du contrôle des valeurs
+                       aberrantes (80 % des zones en rapportent au moins 3 mois). Départ : le premier mois où la
+                       moitié des zones en rapportent. S.vapDepuis = { province: 'AAAAMM' }. */
+                    function _detecterVAP(lignes) {
+                        var provs = {}, depuis = {};
+                        S.vapDepuis = {};
+                        lignes.forEach(function (r) {
+                            if (!r.org2 || !r.org3) return;
+                            var p = provs[r.org2] || (provs[r.org2] = { zones: {}, mois: {} });
+                            p.zones[r.org3] = (p.zones[r.org3] || 0) + (r.VAP1 > 0 ? 1 : 0);
+                            if (r.VAP1 > 0) p.mois[r.period] = (p.mois[r.period] || 0) + 1;
+                        });
+                        Object.keys(provs).forEach(function (nom) {
+                            if (_computeIsVAP(nom)) return;
+                            var p = provs[nom], zones = Object.keys(p.zones);
+                            if (zones.filter(function (z) { return p.zones[z] >= 3; }).length < 0.8 * zones.length) return;
+                            var debut = Object.keys(p.mois).sort().filter(function (m) { return p.mois[m] >= 0.5 * zones.length; })[0];
+                            if (debut) depuis[nom] = debut;
+                        });
+                        S.vapDepuis = depuis;
                     }
                     /* Une ligne compte plus de 300 champs. Ajoutés un à un, ils occupent 12,5 Ko par
                        ligne en mémoire (575 Mo pour Kinshasa) et la page finissait par se figer ;
@@ -2356,7 +2383,7 @@
                             org2: r._Province || '', org3: r._ZS || '', org4: r._AS || '', org5: r._FOSA || '',
                             antenne: r._Antenne || '', period: r._YM || '',
                             completude: Number(r.comp) || 0, promptitude: Number(r.prompt) || 0,
-                            isVAP: _computeIsVAP(r._Province),
+                            isVAP: _computeIsVAP(r._Province, r._YM),
                             _n: Number(r.n) || 0, _rap: Number(r.rap) || 0
                         };
 
@@ -2409,6 +2436,7 @@
                 /* by_zs pèse 15 Mo : la province d'ouverture se charge en même temps. */
                 var pProv = loadProvinceData((S.meta.provinces || []).slice().sort()[0]).catch(function () { });
                 S.zsData = await pZS; await pProv;
+                _detecterVAP(S.zsData);
                 S.zsFiltCache = {};
 
                 sp(55, 'Transformation ZS...');
@@ -5375,7 +5403,7 @@
                         var recs = ouGrp[ouName];
                         var hasRep = recs.some(isRep);
                         /* Compter antigènes renseignés : un AG est renseigné si au moins 1 FOSA l'a renseigné */
-                        var agList = recs[0] && recs[0].isVAP ? AG.concat(AG_VAP) : AG;
+                        var agList = recs.some(isVAP) ? AG.concat(AG_VAP) : AG;
                         var tot2 = agList.length;
                         var renseignes = 0;
                         var missArr = [];
