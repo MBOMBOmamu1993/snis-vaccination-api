@@ -2,11 +2,16 @@ name: Backfill DHIS2 (FOSA / AS / ZS)
 
 # ─────────────────────────────────────────────────────────────
 # MANUEL : choisir le niveau et la plage de dates
-# AUTO   : tourne les 3 niveaux séquentiellement chaque semaine
-#          (dimanche 03:00 UTC) pour maintenir les données à jour
+# AUTO   : chaque dimanche, les 3 niveaux l'un après l'autre (FOSA, AS, ZS)
+#          sur les mois que la synchro quotidienne ne relit plus : d'il y a
+#          12 mois à il y a 3 mois. Sans ce passage, les rapports saisis en
+#          retard au DHIS2 n'entrent jamais dans le dashboard.
 # ─────────────────────────────────────────────────────────────
 
 on:
+  schedule:
+    # GitHub démarre en pratique 3 à 7 h plus tard : fini avant la synchro du jour.
+    - cron: "0 5 * * 0"
   workflow_dispatch:
     inputs:
       level:
@@ -32,13 +37,28 @@ permissions:
 
 jobs:
   backfill:
-    name: "Backfill ${{ inputs.level }}"
+    name: "Backfill ${{ matrix.level }}"
     runs-on: ubuntu-latest
     timeout-minutes: 360
+
+    # Un niveau à la fois et dans cet ordre : le garde-fou AS/ZS compare aux
+    # données FOSA qui viennent d'être validées.
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        level: ${{ fromJSON(github.event_name == 'schedule' && '["FOSA","AS","ZS"]' || format('["{0}"]', inputs.level)) }}
+
+    # Même verrou que la synchro quotidienne du niveau (nom insensible à la casse) :
+    # les deux n'écrivent jamais en même temps.
+    concurrency:
+      group: dhis2-sync-${{ matrix.level }}
+      cancel-in-progress: false
 
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.ref_name }}   # dernier état : AS et ZS voient le FOSA qui précède
           fetch-depth: 0
           filter: blob:none
 
@@ -64,13 +84,21 @@ jobs:
           DHIS2_USERNAME: ${{ secrets.DHIS2_USERNAME }}
           DHIS2_PASSWORD: ${{ secrets.DHIS2_PASSWORD }}
         run: |
-          END="${{ inputs.end }}"
-          
+          if [[ "${{ github.event_name }}" == "schedule" ]]; then
+            MILIEU="$(date -u +%Y-%m-15)"
+            START="$(date -u -d "$MILIEU -12 months" +%Y%m)"
+            END="$(date -u -d "$MILIEU -3 months" +%Y%m)"
+          else
+            START="${{ inputs.start }}"
+            END="${{ inputs.end }}"
+          fi
+          echo "PLAGE=$START-${END:-current}" >> "$GITHUB_ENV"
+
           # Détermination dynamique du script et du dossier de sortie
-          if [[ "${{ inputs.level }}" == "FOSA" ]]; then
+          if [[ "${{ matrix.level }}" == "FOSA" ]]; then
             SCRIPT="scripts/fetch_dhis2_vaccination.py"
             OUT="docs/data"
-          elif [[ "${{ inputs.level }}" == "AS" ]]; then
+          elif [[ "${{ matrix.level }}" == "AS" ]]; then
             SCRIPT="scripts/fetch_dhis2_as.py"
             OUT="docs/data_as"
           else
@@ -80,7 +108,7 @@ jobs:
 
           python $SCRIPT \
             --backfill \
-            --start "${{ inputs.start }}" \
+            --start "$START" \
             ${END:+--end "$END"} \
             --retry_failed --retry_limit 12 \
             --out $OUT
@@ -91,6 +119,6 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add docs/data* 
           git diff --cached --quiet && echo "No changes" && exit 0
-          git commit -m "Backfill ${{ inputs.level }} ${{ inputs.start }}-${{ inputs.end || 'current' }}"
+          git commit -m "Backfill ${{ matrix.level }} $PLAGE"
           chmod +x scripts/safe_push.sh
           ./scripts/safe_push.sh main
