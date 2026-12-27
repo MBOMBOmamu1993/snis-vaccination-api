@@ -2072,8 +2072,8 @@
             cascaded: { antenne: [], zs: [], as: [], fosa: [] },
             loaded: false, meta: null,
             hmIndex: {}, hmCache: {}, heatmap: {},
-            fosaIndex: {}, fosaCache: {}, fosaTCache: {}, fosaData: [],
-            asIndex: {}, asCache: {}, asTCache: {}, asData: [],
+            fosaIndex: {}, fosaTCache: {}, fosaData: [],
+            asIndex: {}, asTCache: {}, asData: [],
             zsFiltCache: {}, zsData: [], provVues: [], asLogProv: null, asLogData: []
         };
 
@@ -2083,7 +2083,30 @@
            régénère les agrégats, l'URL change et le navigateur récupère la version
            fraîche (sinon GitHub Pages sert l'ancien fichier en cache ~10 min). */
         var DATA_VER = '';
-        async function fetchGzip(url, _attempt, forceFresh, signal) {
+        /* Fichier fait d'une liste d'enregistrements : lu et mis en forme (f) par morceaux. D'un
+           bloc, celui de Kinshasa fait 492 Mo de texte (le navigateur refuse au-delà de 536) et
+           la page montait à plusieurs Go. Entre deux morceaux, la page répond aux clics. */
+        async function _lireLignes(octets, f, signal) {
+            var flux = new Blob([octets]).stream().pipeThrough(new DecompressionStream('gzip')).getReader();
+            var dec = new TextDecoder(), lignes = [], reste = '', pause = performance.now(), m, txt, i, d, k;
+            do {
+                m = await flux.read(); /* 64 Ko environ : de petits morceaux, vite libérés */
+                txt = reste + (m.done ? dec.decode() : dec.decode(m.value, { stream: true }));
+                i = m.done ? txt.length : txt.lastIndexOf('},{') + 1; /* fin du dernier enregistrement entier */
+                if (!i && (m.done || txt.length > 4e6)) throw new Error('Format inattendu');
+                reste = i ? txt.slice(i + 1) : txt;
+                if (!i) continue;
+                d = JSON.parse((lignes.length ? '[' : '') + txt.slice(0, i) + (m.done ? '' : ']'));
+                if (!Array.isArray(d)) throw new Error('Format inattendu');
+                for (k = 0; k < d.length; k++) lignes.push(f(d[k]));
+                if (performance.now() - pause > 40) {
+                    if (signal && signal.aborted) throw new Error('Province abandonnée');
+                    await _yieldUI(); pause = performance.now();
+                }
+            } while (!m.done);
+            return lignes;
+        }
+        async function fetchGzip(url, _attempt, forceFresh, signal, parLigne) {
             url = _dataAbs(url);
             _attempt = _attempt || 1;
             var maxAttempts = 3;
@@ -2101,22 +2124,25 @@
                 if (!response.ok) {
                     if (url.indexOf('.gz') !== -1) {
                         console.warn('Gzip non trouvé, tentative version non-compressée:', url);
-                        return await fetchGzip(url.replace('.gz', ''), 1, forceFresh, signal);
+                        return await fetchGzip(url.replace('.gz', ''), 1, forceFresh, signal, parLigne);
                     }
                     throw new Error('Erreur HTTP ' + response.status + ' sur ' + url);
                 }
                 if (url.indexOf('.gz') !== -1) {
                     var arrayBuffer = await response.arrayBuffer();
-                    /* Décompression par le navigateur, hors du fil d'affichage : la page ne se
-                       fige pas. En cas d'échec ou d'ancien navigateur, pako prend le relais. */
+                    /* Décompression par le navigateur ; en cas d'échec ou d'ancien navigateur, pako prend
+                       le relais. */
                     if (window.DecompressionStream) {
-                        try { return await new Response(new Blob([arrayBuffer]).stream().pipeThrough(new DecompressionStream('gzip'))).json(); }
-                        catch (_) { }
+                        try {
+                            return parLigne ? await _lireLignes(arrayBuffer, parLigne, signal)
+                                : await new Response(new Blob([arrayBuffer]).stream().pipeThrough(new DecompressionStream('gzip'))).json();
+                        } catch (err) { if (signal && signal.aborted) throw err; }
                     }
-                    var decompressed = pako.ungzip(new Uint8Array(arrayBuffer), { to: 'string' });
-                    return JSON.parse(decompressed);
+                    var lu = JSON.parse(pako.ungzip(new Uint8Array(arrayBuffer), { to: 'string' }));
+                    return parLigne ? _surPlace(lu, parLigne) : lu;
                 }
-                return await response.json();
+                var brut = await response.json();
+                return parLigne ? _surPlace(brut, parLigne) : brut;
             } catch (e) {
                 if (signal && signal.aborted) throw e; /* province abandonnée : pas de nouvel essai */
                 /* Erreurs de transport (Content-Length truncation, network reset, gzip corrupt)
@@ -2126,7 +2152,7 @@
                 if (retriable && _attempt < maxAttempts) {
                     console.warn('fetchGzip retry ' + (_attempt + 1) + '/' + maxAttempts + ' (' + url + '): ' + msg);
                     await new Promise(function (r) { setTimeout(r, 400 * _attempt); });
-                    return await fetchGzip(url, _attempt + 1, forceFresh, signal);
+                    return await fetchGzip(url, _attempt + 1, forceFresh, signal, parLigne);
                 }
                 console.error('Erreur fetchGzip (' + url + '):', e);
                 throw e;
@@ -2192,11 +2218,11 @@
 
         /* ═══ COMPLÉTUDE PAR MOIS : mois d'ouverture et avis « données incomplètes » ═══ */
         var PER_MIN = 80; /* % des rapports attendus, sous lequel un mois est dit incomplet */
-        /* Rapports reçus / attendus par mois (agrégat par ZS, mêmes totaux que le DHIS2).
-           test(r) limite aux ZS voulues ; sans test : tout le pays. */
-        function _rapParMois(test) {
+        /* Rapports reçus / attendus par mois (agrégat par ZS, mêmes totaux que le DHIS2, sauf
+           autres lignes données). test(r) limite aux lignes voulues ; sans test : tout le pays. */
+        function _rapParMois(test, lignes) {
             var o = {};
-            (S.zsData || []).forEach(function (r) {
+            (lignes || S.zsData || []).forEach(function (r) {
                 if (test && !test(r)) return;
                 var x = o[r.period] || (o[r.period] = { n: 0, rap: 0 });
                 x.n += r._n; x.rap += r._rap;
@@ -2204,8 +2230,8 @@
             return o;
         }
         /* Dernier mois complet jusqu'à lim inclus ; '' s'il n'y en a pas. */
-        function _dernierMoisComplet(lim, test) {
-            var o = _rapParMois(test);
+        function _dernierMoisComplet(lim, test, lignes) {
+            var o = _rapParMois(test, lignes);
             return Object.keys(o).sort().filter(function (m) { return m <= lim && o[m].n && 100 * o[m].rap / o[m].n >= PER_MIN; }).pop() || '';
         }
         function _avisIncomplet() {
@@ -2213,17 +2239,27 @@
             var ici = function (r) {
                 return r.org2 === f.province && (!f.antenne.length || f.antenne.indexOf(r.antenne) >= 0) && (!f.zs.length || f.zs.indexOf(r.org3) >= 0);
             };
-            var o = _rapParMois(ici);
+            /* Aire ou formation sanitaire choisie : ses propres rapports, pas ceux de toute la zone. */
+            var choix = function (k) {
+                if (!f[k].length || f[k].length >= ((S.cascaded || {})[k] || []).length) return null;
+                var s = {}; f[k].forEach(function (v) { s[v] = 1; }); return s;
+            };
+            var as = choix('as'), fo = choix('fosa'), zone = ici, lignes = null;
+            if (as || fo) {
+                lignes = S.data;
+                ici = function (r) { return zone(r) && (!as || as[r.org4]) && (!fo || fo[r.org5]); };
+            }
+            var o = _rapParMois(ici, lignes);
             var bas = per.filter(function (m) { return o[m] && o[m].n && 100 * o[m].rap / o[m].n < PER_MIN; });
             if (!bas.length) return null;
             var nb = function (v) { return v.toLocaleString('fr-FR', { maximumFractionDigits: 1 }); };
             var txt = bas.slice(0, 4).map(function (m) {
                 var x = o[m], s = x.rap > 1 ? 's' : '';
-                return mL(m) + ' : ' + nb(x.rap) + ' rapport' + s + ' reçu' + s + ' sur ' + nb(x.n) + ' attendus (' + nb(100 * x.rap / x.n) + ' %)';
+                return mL(m) + ' : ' + nb(x.rap) + ' rapport' + s + ' reçu' + s + ' sur ' + nb(x.n) + ' attendu' + (x.n > 1 ? 's' : '') + ' (' + nb(100 * x.rap / x.n) + ' %)';
             }).join(' ; ') + (bas.length > 4 ? ' ; et ' + (bas.length - 4) + ' autres mois' : '') + '. Les chiffres affichés sont provisoires.';
             var d = E('div', 'pev-avis'), c = E('div', '', '<b>Données incomplètes dans le DHIS2.</b> ');
             c.appendChild(document.createTextNode(txt));
-            if (bas.length === 1) {
+            if (bas.length === 1 && !lignes) {
                 var v = {};
                 S.zsData.forEach(function (r) { if (r.period === bas[0] && r._n && !r._rap && ici(r)) v[_cn(r.org3)] = 1; });
                 v = Object.keys(v).sort(function (a, b) { return a.localeCompare(b, 'fr'); });
@@ -2233,7 +2269,7 @@
                 }
             }
             d.appendChild(c);
-            var ok = _dernierMoisComplet(bas[bas.length - 1], ici);
+            var ok = _dernierMoisComplet(bas[bas.length - 1], ici, lignes);
             if (ok && per.indexOf(ok) < 0) {
                 var b = E('button', 'pev-back'); b.type = 'button'; b.textContent = 'Voir ' + mL(ok) + ' (' + nb(100 * o[ok].rap / o[ok].n) + ' %)';
                 b.onclick = function () { S.filters.period = [ok]; rFlt(); apFlt(); render(); };
@@ -2296,17 +2332,18 @@
                         return res;
                     }
                     /* Une ligne compte plus de 300 champs. Ajoutés un à un, ils occupent 12,5 Ko par
-                       ligne en mémoire (575 Mo pour Kinshasa) et la page finissait par planter ;
+                       ligne en mémoire (575 Mo pour Kinshasa) et la page finissait par se figer ;
                        créés par un même constructeur, bien moins. Le contenu est identique. */
-                    var _Ligne = null;
-                    function _compacter(rec) {
-                        if (_Ligne === null) {
-                            try {
-                                _Ligne = new Function('r', Object.keys(rec).map(function (k) {
-                                    k = JSON.stringify(k); return 'this[' + k + ']=r[' + k + '];';
-                                }).join('\n'));
-                            } catch (e) { _Ligne = false; } /* refusé par le navigateur : lignes ordinaires */
-                        }
+                    function _constructeur(champs) {
+                        try {
+                            return new Function('r', champs.map(function (k) {
+                                k = JSON.stringify(k); return 'this[' + k + ']=r[' + k + '];';
+                            }).join('\n'));
+                        } catch (e) { return null; } /* refusé par le navigateur : lignes ordinaires */
+                    }
+                    var _Ligne;
+                    function _compacter(rec) { /* rec vient de transformRecord : toujours les mêmes champs */
+                        if (_Ligne === undefined) _Ligne = _constructeur(Object.keys(rec));
                         return _Ligne ? new _Ligne(rec) : rec;
                     }
                     /* Sur place : chaque ligne remplace la précédente, qui peut être libérée aussitôt. */
@@ -2347,11 +2384,10 @@
                 var mR = await fetchGzip(BASE + '/meta.json', 1, true);
                 S.meta = mR;
                 DATA_VER = (mR && mR.generated_at) || '';
-                /* L'ancien cache local (IndexedDB) recopiait chaque province en mémoire, échouait sans le
-                   dire pour les grandes et finissait par faire planter la page. Le navigateur garde déjà
-                   les fichiers téléchargés. */
+                /* L'ancien cache local (IndexedDB) recopiait chaque province en mémoire et échouait
+                   sans le dire pour les grandes. Le navigateur garde déjà les fichiers. */
                 try { indexedDB.deleteDatabase('pev-dashboard'); } catch (e) { }
-                var pZS = fetchGzip(BASE + '/by_zs.json.gz');
+                var pZS = fetchGzip(BASE + '/by_zs.json.gz', 1, false, null, transformRecord);
                 pZS.catch(function () { }); /* l'erreur est traitée au await plus bas */
                 var [pR, hmR, fosaR, asR, asLogIdx] = await Promise.all([
                     fetchGzip(BASE + '/by_province.json.gz'),
@@ -2364,7 +2400,7 @@
                 S.hmIndex = hmR;
                 S.fosaIndex = fosaR;
                 S.asIndex = asR;
-                S.hmCache = {}; S.fosaCache = {}; S.asCache = {};
+                S.hmCache = {};
                 S.fosaTCache = {}; S.asTCache = {};
 
                 /* Index pour données logistiques AS (agrégation indépendante) */
@@ -2372,15 +2408,10 @@
 
                 /* by_zs pèse 15 Mo : la province d'ouverture se charge en même temps. */
                 var pProv = loadProvinceData((S.meta.provinces || []).slice().sort()[0]).catch(function () { });
-                var byZS = await pZS; await pProv;
+                S.zsData = await pZS; await pProv;
                 S.zsFiltCache = {};
 
                 sp(55, 'Transformation ZS...');
-                if (byZS.length > 0) {
-                    console.log('=== PREMIER ENREGISTREMENT by_zs ===');
-                    console.log(Object.keys(byZS[0]).join(', '));
-                }
-                S.zsData = _surPlace(byZS, transformRecord);
                 S.data = S.zsData;
 
                 /* Construire les listes globales */
@@ -2425,47 +2456,40 @@
             }
         }
 
-                                /* Yield au browser pour qu'il peigne (spinner etc.) avant du gros travail synchrone */
-                                    function _yieldUI() { return new Promise(function (res) { setTimeout(res, 0); }); }
+        /* Rend la main au navigateur (affichage, clics). Pas de setTimeout : il est ralenti à une
+           fois par seconde quand l'onglet est en arrière-plan. */
+        function _yieldUI() {
+            return new Promise(function (res) {
+                var c = new MessageChannel();
+                c.port1.onmessage = function () { c.port1.close(); res(); };
+                c.port2.postMessage(0);
+            });
+        }
 
                                                         /* Charger données FOSA+AS pour UNE province */
                                                             async function loadProvinceData(prov, signal) {
-                                                                if (!prov) return;
-                                                                /* 1) Télécharger les JSON compressés (seulement ce qui manque) */
-                                                                var promises = [], rate = 0; /* fichiers non reçus : rien n'est gardé, on pourra réessayer */
-                                                                if (!S.fosaTCache[prov] && S.fosaIndex[prov] && !S.fosaCache[prov]) {
-                                                                    promises.push(fetchGzip(BASE + '/by_fosa/' + S.fosaIndex[prov], 1, false, signal).then(function (d) { S.fosaCache[prov] = d; }).catch(function () { rate++; }));
-                                                                }
-                                                                if (!S.asTCache[prov] && S.asIndex[prov] && !S.asCache[prov]) {
-                                                                    promises.push(fetchGzip(BASE + '/by_as/' + S.asIndex[prov], 1, false, signal).then(function (d) { S.asCache[prov] = d; }).catch(function () { rate++; }));
-                                                                }
-                                                                if (promises.length) await Promise.all(promises);
-                                                                if (rate) throw new Error('Téléchargement interrompu : ' + prov);
-                                                                if (signal && signal.aborted) return; /* une autre province a été choisie */
-
-                                                                /* 2) Mettre en forme */
-                                                                if (!S.fosaTCache[prov] || !S.asTCache[prov]) await _yieldUI();
-                                                                if (!S.fosaTCache[prov]) {
-                                                                    var fd = S.fosaCache[prov];
-                                                                    S.fosaTCache[prov] = (fd && fd.length) ? _surPlace(fd, transformRecord) : []; fd = null;
-                                                                    delete S.fosaCache[prov]; /* copie brute inutile après transformation */
-                                                                }
-                                                                if (!S.asTCache[prov]) {
-                                                                    var ad = S.asCache[prov];
-                                                                    S.asTCache[prov] = (ad && ad.length) ? _surPlace(ad, transformRecord) : []; ad = null;
-                                                                    delete S.asCache[prov];
-                                                                }
+            if (!prov) return;
+            /* Fichiers non reçus (rate) : rien n'est gardé, on pourra réessayer. */
+            var promises = [], rate = 0;
+            [[S.fosaTCache, S.fosaIndex, '/by_fosa/'], [S.asTCache, S.asIndex, '/by_as/']].forEach(function (x) {
+                if (x[0][prov] || !x[1][prov]) return;
+                promises.push(fetchGzip(BASE + x[2] + x[1][prov], 1, false, signal, transformRecord)
+                    .then(function (d) { x[0][prov] = d; }).catch(function () { rate++; }));
+            });
+            await Promise.all(promises);
+            if (signal && signal.aborted) return; /* une autre province a été choisie */
+            if (rate) throw new Error('Téléchargement interrompu : ' + prov);
 
             /* Une autre province a été choisie entre-temps : celle-ci reste en cache, sans s'afficher. */
             if (S.filters.province && S.filters.province !== prov) return;
-            S.fosaData = S.fosaTCache[prov];
-            S.asData = S.asTCache[prov];
+            S.fosaData = S.fosaTCache[prov] || [];
+            S.asData = S.asTCache[prov] || [];
             if (S.asLogProv !== prov) { S.asLogProv = null; S.asLogData = []; }
 
             /* Deux provinces au plus en mémoire : au-delà de quelques-unes, la page se bloquait.
                Les autres se relisent depuis le cache du navigateur. */
             S.provVues = [prov].concat(S.provVues.filter(function (p) { return p !== prov; })).slice(0, 2);
-            [S.fosaTCache, S.asTCache, S.fosaCache, S.asCache].forEach(function (c) {
+            [S.fosaTCache, S.asTCache].forEach(function (c) {
                 Object.keys(c).forEach(function (p) { if (S.provVues.indexOf(p) < 0) delete c[p]; });
             });
 
@@ -2511,8 +2535,8 @@
             if (TABS[S.tab].id !== 'log' || _userLvl() !== 'as' || S.asLogProv === p || !S.asLogIndex[p]) return false;
             if (!S.echec && S.asLogEnCours !== p) {
                 S.asLogEnCours = p;
-                fetchGzip('./data_as/dashboard/by_as/' + S.asLogIndex[p]).then(function (d) {
-                    if (S.filters.province === p) { S.asLogData = _surPlace(d || [], transformRecord); S.asLogProv = p; }
+                fetchGzip('./data_as/dashboard/by_as/' + S.asLogIndex[p], 1, false, null, transformRecord).then(function (d) {
+                    if (S.filters.province === p) { S.asLogData = d; S.asLogProv = p; }
                 }).catch(function () {
                     if (S.filters.province === p) S.echec = true;
                 }).then(function () {
@@ -6945,20 +6969,35 @@
             return asRecs;
         }
 
+        /* Lignes gardées telles quelles (mêmes champs, même ordre), en plus compact. */
+        function _compacterBrut() {
+            var ref = null, Ligne = null;
+            return function (r) {
+                var k = Object.keys(r), i = k.length;
+                if (!ref) { ref = k; Ligne = _constructeur(k); }
+                if (!Ligne || i !== ref.length) return r;
+                while (i--) if (k[i] !== ref[i]) return r;
+                return new Ligne(r);
+            };
+        }
+        /* Niveau FOSA : seuls la clé et les numérateurs servent. */
+        var _CvNum = _constructeur(['_Province', '_Antenne', '_ZS', '_AS', '_YM'].concat(_CV_NUM_FIELDS));
+        function _cvNumerateurs(r) { return _CvNum ? new _CvNum(r) : r; }
+
         function _loadCVZSData() {
             if (_cvZSData) return Promise.resolve(_cvZSData);
             if (_cvZSPromise) return _cvZSPromise;
             /* Charge en parallèle la version niveau-AS (avec population) et la version
                niveau-FOSA (avec numérateurs cohérents DHIS2) puis fusionne par (_ZS,_YM). */
             _cvZSPromise = Promise.all([
-                fetchGzip('./data_as/dashboard/by_zs.json.gz').catch(function () { return []; }),
-                fetchGzip('./data/dashboard/by_zs.json.gz').catch(function () { return []; })
+                fetchGzip('./data_as/dashboard/by_zs.json.gz', 1, false, null, _compacterBrut()),
+                fetchGzip('./data/dashboard/by_zs.json.gz', 1, false, null, _cvNumerateurs)
             ]).then(function (rs) {
                 var asRecs = rs[0] || [], foRecs = rs[1] || [];
                 _applyFosaNumerators(asRecs, foRecs, '_ZS');
                 _cvZSData = asRecs;
                 return _cvZSData;
-            }).catch(function (e) { console.warn('CV ZS data unavailable:', e); _cvZSData = []; return []; });
+            }).catch(function (e) { console.warn('CV ZS data unavailable:', e); _cvZSPromise = null; return []; }); /* non gardé : on pourra réessayer */
             return _cvZSPromise;
         }
 
@@ -6967,7 +7006,7 @@
             if (_cvASManifestPromise) return _cvASManifestPromise;
             _cvASManifestPromise = fetchGzip('./data_as/dashboard/by_as/manifest.json.gz')
                 .then(function (d) { _cvASManifest = d || {}; return _cvASManifest; })
-                .catch(function () { _cvASManifest = {}; return {}; });
+                .catch(function () { _cvASManifestPromise = null; return {}; });
             return _cvASManifestPromise;
         }
 
@@ -6976,26 +7015,28 @@
             if (_cvFosaManifestPromise) return _cvFosaManifestPromise;
             _cvFosaManifestPromise = fetchGzip('./data/dashboard/by_fosa/manifest.json.gz')
                 .then(function (d) { _cvFosaManifest = d || {}; return _cvFosaManifest; })
-                .catch(function () { _cvFosaManifest = {}; return {}; });
+                .catch(function () { _cvFosaManifestPromise = null; return {}; });
             return _cvFosaManifestPromise;
         }
 
+        var _cvASEnCours = {}; /* un seul téléchargement par province, même si la page est redessinée */
         function _loadCVASData(prov) {
             if (_cvASCache[prov]) return Promise.resolve(_cvASCache[prov]);
-            return Promise.all([_loadCVASManifest(), _loadCVFosaManifest()]).then(function (mfs) {
-                var asIdx = mfs[0] || {}, foIdx = mfs[1] || {};
-                var asFile = asIdx[prov], foFile = foIdx[prov];
-                if (!asFile) { _cvASCache[prov] = []; return []; }
+            if (_cvASEnCours[prov]) return _cvASEnCours[prov];
+            var p = _cvASEnCours[prov] = Promise.all([_loadCVASManifest(), _loadCVFosaManifest()]).then(function (mfs) {
+                var asFile = (mfs[0] || {})[prov], foFile = (mfs[1] || {})[prov];
+                if (!asFile || !foFile) return []; /* sans le niveau FOSA, les doses seraient sous-estimées */
                 return Promise.all([
-                    fetchGzip('./data_as/dashboard/by_as/' + asFile).catch(function () { return []; }),
-                    foFile ? fetchGzip('./data/dashboard/by_fosa/' + foFile).catch(function () { return []; }) : Promise.resolve([])
+                    fetchGzip('./data_as/dashboard/by_as/' + asFile, 1, false, null, _compacterBrut()),
+                    fetchGzip('./data/dashboard/by_fosa/' + foFile, 1, false, null, _cvNumerateurs)
                 ]).then(function (rs) {
-                    var asRecs = rs[0] || [], foRecs = rs[1] || [];
-                    _applyFosaNumerators(asRecs, foRecs, '_AS');
-                    _cvASCache[prov] = asRecs;
-                    return asRecs;
+                    _applyFosaNumerators(rs[0], rs[1], '_AS');
+                    Object.keys(_cvASCache).forEach(function (x) { if (S.provVues.indexOf(x) < 0) delete _cvASCache[x]; });
+                    return (_cvASCache[prov] = rs[0]);
                 });
-            });
+            }).catch(function (e) { console.warn('CV AS data unavailable:', e); return []; }); /* non gardé : on pourra réessayer */
+            p.then(function () { delete _cvASEnCours[prov]; });
+            return p;
         }
 
         /* Détermine le niveau d'affichage selon les filtres actifs */
