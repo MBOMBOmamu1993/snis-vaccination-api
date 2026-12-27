@@ -2074,7 +2074,7 @@
             hmIndex: {}, hmCache: {}, heatmap: {},
             fosaIndex: {}, fosaCache: {}, fosaTCache: {}, fosaData: [],
             asIndex: {}, asCache: {}, asTCache: {}, asData: [],
-            zsFiltCache: {}, zsData: []
+            zsFiltCache: {}, zsData: [], provVues: [], asLogProv: null, asLogData: []
         };
 
         /* ═══ HELPERS ═══ */
@@ -2083,7 +2083,7 @@
            régénère les agrégats, l'URL change et le navigateur récupère la version
            fraîche (sinon GitHub Pages sert l'ancien fichier en cache ~10 min). */
         var DATA_VER = '';
-        async function fetchGzip(url, _attempt, forceFresh) {
+        async function fetchGzip(url, _attempt, forceFresh, signal) {
             url = _dataAbs(url);
             _attempt = _attempt || 1;
             var maxAttempts = 3;
@@ -2095,12 +2095,13 @@
                 fetchUrl = url + (url.indexOf('?') >= 0 ? '&' : '?') + 'v=' + encodeURIComponent(DATA_VER);
             }
             var fetchOpts = bust ? { cache: 'no-store' } : {};
+            if (signal) fetchOpts.signal = signal;
             try {
                 var response = await fetch(fetchUrl, fetchOpts);
                 if (!response.ok) {
                     if (url.indexOf('.gz') !== -1) {
                         console.warn('Gzip non trouvé, tentative version non-compressée:', url);
-                        return await fetchGzip(url.replace('.gz', ''), 1, forceFresh);
+                        return await fetchGzip(url.replace('.gz', ''), 1, forceFresh, signal);
                     }
                     throw new Error('Erreur HTTP ' + response.status + ' sur ' + url);
                 }
@@ -2117,6 +2118,7 @@
                 }
                 return await response.json();
             } catch (e) {
+                if (signal && signal.aborted) throw e; /* province abandonnée : pas de nouvel essai */
                 /* Erreurs de transport (Content-Length truncation, network reset, gzip corrupt)
                    → on retente jusqu'à maxAttempts avec cache-busting + cache:no-store. */
                 var msg = (e && e.message) ? e.message : String(e);
@@ -2124,7 +2126,7 @@
                 if (retriable && _attempt < maxAttempts) {
                     console.warn('fetchGzip retry ' + (_attempt + 1) + '/' + maxAttempts + ' (' + url + '): ' + msg);
                     await new Promise(function (r) { setTimeout(r, 400 * _attempt); });
-                    return await fetchGzip(url, _attempt + 1, forceFresh);
+                    return await fetchGzip(url, _attempt + 1, forceFresh, signal);
                 }
                 console.error('Erreur fetchGzip (' + url + '):', e);
                 throw e;
@@ -2247,7 +2249,7 @@
                 ? '<b>Les données n\'ont pas pu être chargées.</b>Vérifiez votre connexion, puis réessayez.<br>'
                 : '<b>Chargement des données…</b>Les chiffres s\'afficheront ici dès que le téléchargement sera terminé. Sur une connexion lente, cela peut prendre une minute.');
             if (S.echec) {
-                var b = E('button', 'pev-back', 'Réessayer'); b.type = 'button'; b.onclick = function () { if (S.loaded) chargerProvince('⏳'); else location.reload(); };
+                var b = E('button', 'pev-back', 'Réessayer'); b.type = 'button'; b.onclick = function () { if (!S.loaded) location.reload(); else if (S.attente) chargerProvince('⏳'); else { S.echec = false; render(); } };
                 d.appendChild(b);
             }
             ct.appendChild(d);
@@ -2293,6 +2295,25 @@
                         _isVAPCache[prov] = res;
                         return res;
                     }
+                    /* Une ligne compte plus de 300 champs. Ajoutés un à un, ils occupent 12,5 Ko par
+                       ligne en mémoire (575 Mo pour Kinshasa) et la page finissait par planter ;
+                       créés par un même constructeur, bien moins. Le contenu est identique. */
+                    var _Ligne = null;
+                    function _compacter(rec) {
+                        if (_Ligne === null) {
+                            try {
+                                _Ligne = new Function('r', Object.keys(rec).map(function (k) {
+                                    k = JSON.stringify(k); return 'this[' + k + ']=r[' + k + '];';
+                                }).join('\n'));
+                            } catch (e) { _Ligne = false; } /* refusé par le navigateur : lignes ordinaires */
+                        }
+                        return _Ligne ? new _Ligne(rec) : rec;
+                    }
+                    /* Sur place : chaque ligne remplace la précédente, qui peut être libérée aussitôt. */
+                    function _surPlace(lignes, f) {
+                        for (var i = 0; i < lignes.length; i++) lignes[i] = f(lignes[i]);
+                        return lignes;
+                    }
                     function transformRecord(r) {
                         var rec = {
                             org2: r._Province || '', org3: r._ZS || '', org4: r._AS || '', org5: r._FOSA || '',
@@ -2313,7 +2334,7 @@
                 'ECV_12_23', 'VAR2_0_11', 'HPV_administr_es'
             ].forEach(function (f) { rec[f] = Number(r[f]) || 0; });
             LOGIST_ALL_FIELDS.forEach(function (f) { rec[f] = Number(r[f]) || 0; });
-            return rec;
+            return _compacter(rec);
         }
 
         /* ═══ DATA LOADING ═══ */
@@ -2326,7 +2347,10 @@
                 var mR = await fetchGzip(BASE + '/meta.json', 1, true);
                 S.meta = mR;
                 DATA_VER = (mR && mR.generated_at) || '';
-                _idbPurgeOld(mR && mR.generated_at); /* Supprime les caches de versions antérieures */
+                /* L'ancien cache local (IndexedDB) recopiait chaque province en mémoire, échouait sans le
+                   dire pour les grandes et finissait par faire planter la page. Le navigateur garde déjà
+                   les fichiers téléchargés. */
+                try { indexedDB.deleteDatabase('pev-dashboard'); } catch (e) { }
                 var pZS = fetchGzip(BASE + '/by_zs.json.gz');
                 pZS.catch(function () { }); /* l'erreur est traitée au await plus bas */
                 var [pR, hmR, fosaR, asR, asLogIdx] = await Promise.all([
@@ -2345,7 +2369,6 @@
 
                 /* Index pour données logistiques AS (agrégation indépendante) */
                 S.asLogIndex = asLogIdx || {};
-                S.asLogCache = {}; S.asLogTCache = {};
 
                 /* by_zs pèse 15 Mo : la province d'ouverture se charge en même temps. */
                 var pProv = loadProvinceData((S.meta.provinces || []).slice().sort()[0]).catch(function () { });
@@ -2353,13 +2376,12 @@
                 S.zsFiltCache = {};
 
                 sp(55, 'Transformation ZS...');
-                S.zsData = byZS.map(transformRecord);
-                S.data = S.zsData;
-
                 if (byZS.length > 0) {
                     console.log('=== PREMIER ENREGISTREMENT by_zs ===');
                     console.log(Object.keys(byZS[0]).join(', '));
                 }
+                S.zsData = _surPlace(byZS, transformRecord);
+                S.data = S.zsData;
 
                 /* Construire les listes globales */
                 var v = {
@@ -2406,120 +2428,46 @@
                                 /* Yield au browser pour qu'il peigne (spinner etc.) avant du gros travail synchrone */
                                     function _yieldUI() { return new Promise(function (res) { setTimeout(res, 0); }); }
 
-                                    /* ═══ INDEXEDDB CACHE (persistance inter-refresh) ═══
-                                     * Clé = meta.generated_at → quand DHIS2 régénère les données, la clé change
-                                     * et l'ancien cache est automatiquement purgé. Fraîcheur des données garantie.
-                                     * Fallback silencieux si IndexedDB est indisponible (navigation privée, quota…). */
-                                    var _idbP = null;
-                                    function _openIDB() {
-                                        if (_idbP) return _idbP;
-                                        _idbP = new Promise(function (resolve) {
-                                            try {
-                                                var req = indexedDB.open('pev-dashboard', 1);
-                                                req.onupgradeneeded = function (e) {
-                                                    var db = e.target.result;
-                                                    if (!db.objectStoreNames.contains('prov_cache')) db.createObjectStore('prov_cache');
-                                                };
-                                                req.onsuccess = function (e) { resolve(e.target.result); };
-                                                req.onerror = function () { resolve(null); };
-                                                req.onblocked = function () { resolve(null); };
-                                            } catch (_) { resolve(null); }
-                                        });
-                                        return _idbP;
-                                    }
-                                    function _idbGet(key) {
-                                        return _openIDB().then(function (db) {
-                                            if (!db) return null;
-                                            return new Promise(function (res) {
-                                                try {
-                                                    var r = db.transaction('prov_cache', 'readonly').objectStore('prov_cache').get(key);
-                                                    r.onsuccess = function () { res(r.result || null); };
-                                                    r.onerror = function () { res(null); };
-                                                } catch (_) { res(null); }
-                                            });
-                                        });
-                                    }
-                                    function _idbPut(key, val) {
-                                        return _openIDB().then(function (db) {
-                                            if (!db) return;
-                                            try { db.transaction('prov_cache', 'readwrite').objectStore('prov_cache').put(val, key); } catch (_) { }
-                                        });
-                                    }
-                                    function _idbPurgeOld(currentVer) {
-                                        if (!currentVer) return;
-                                        _openIDB().then(function (db) {
-                                            if (!db) return;
-                                            try {
-                                                var st = db.transaction('prov_cache', 'readwrite').objectStore('prov_cache');
-                                                var req = st.openKeyCursor();
-                                                req.onsuccess = function (e) {
-                                                    var cur = e.target.result; if (!cur) return;
-                                                    if (String(cur.key).indexOf(currentVer + '|') !== 0) st.delete(cur.key);
-                                                    cur.continue();
-                                                };
-                                            } catch (_) { }
-                                        });
-                                    }
-                                    function _cacheKey(ver, kind, prov) { return ver + '|' + kind + '|' + prov; }
-
                                                         /* Charger données FOSA+AS pour UNE province */
-                                                            async function loadProvinceData(prov) {
+                                                            async function loadProvinceData(prov, signal) {
                                                                 if (!prov) return;
-                                                                var ver = (S.meta && S.meta.generated_at) || 'v1';
-                                                                var kF = _cacheKey(ver, 'fosa', prov);
-                                                                var kA = _cacheKey(ver, 'as', prov);
-
-                                                                /* 1) Tenter IndexedDB : si dispo, on saute download ET transform (instantané) */
-                                                                if (!S.fosaTCache[prov]) {
-                                                                    var c1 = await _idbGet(kF);
-                                                                    if (c1) S.fosaTCache[prov] = c1;
-                                                                }
-                                                                if (!S.asTCache[prov]) {
-                                                                    var c2 = await _idbGet(kA);
-                                                                    if (c2) S.asTCache[prov] = c2;
-                                                                }
-
-                                                                /* 2) Sinon, télécharger les JSON compressés (seulement ce qui manque) */
+                                                                /* 1) Télécharger les JSON compressés (seulement ce qui manque) */
                                                                 var promises = [], rate = 0; /* fichiers non reçus : rien n'est gardé, on pourra réessayer */
                                                                 if (!S.fosaTCache[prov] && S.fosaIndex[prov] && !S.fosaCache[prov]) {
-                                                                    promises.push(fetchGzip(BASE + '/by_fosa/' + S.fosaIndex[prov]).then(function (d) { S.fosaCache[prov] = d; }).catch(function () { rate++; }));
+                                                                    promises.push(fetchGzip(BASE + '/by_fosa/' + S.fosaIndex[prov], 1, false, signal).then(function (d) { S.fosaCache[prov] = d; }).catch(function () { rate++; }));
                                                                 }
                                                                 if (!S.asTCache[prov] && S.asIndex[prov] && !S.asCache[prov]) {
-                                                                    promises.push(fetchGzip(BASE + '/by_as/' + S.asIndex[prov]).then(function (d) { S.asCache[prov] = d; }).catch(function () { rate++; }));
-                                                                }
-                                                                /* Données logistiques AS (agrégation indépendante data_as) */
-                                                                if (!S.asLogTCache[prov] && S.asLogIndex[prov] && !S.asLogCache[prov]) {
-                                                                    promises.push(fetchGzip('./data_as/dashboard/by_as/' + S.asLogIndex[prov]).then(function (d) { S.asLogCache[prov] = d; }).catch(function () { rate++; }));
+                                                                    promises.push(fetchGzip(BASE + '/by_as/' + S.asIndex[prov], 1, false, signal).then(function (d) { S.asCache[prov] = d; }).catch(function () { rate++; }));
                                                                 }
                                                                 if (promises.length) await Promise.all(promises);
                                                                 if (rate) throw new Error('Téléchargement interrompu : ' + prov);
+                                                                if (signal && signal.aborted) return; /* une autre province a été choisie */
 
-                                                                /* 3) Transform + persister dans IDB (prochains refresh = instantanés) */
+                                                                /* 2) Mettre en forme */
                                                                 if (!S.fosaTCache[prov] || !S.asTCache[prov]) await _yieldUI();
                                                                 if (!S.fosaTCache[prov]) {
                                                                     var fd = S.fosaCache[prov];
-                                                                    S.fosaTCache[prov] = (fd && fd.length) ? fd.map(transformRecord) : []; fd = null;
+                                                                    S.fosaTCache[prov] = (fd && fd.length) ? _surPlace(fd, transformRecord) : []; fd = null;
                                                                     delete S.fosaCache[prov]; /* copie brute inutile après transformation */
-                                                                    if (S.fosaTCache[prov].length) _idbPut(kF, S.fosaTCache[prov]);
                                                                 }
                                                                 if (!S.asTCache[prov]) {
                                                                     var ad = S.asCache[prov];
-                                                                    S.asTCache[prov] = (ad && ad.length) ? ad.map(transformRecord) : []; ad = null;
+                                                                    S.asTCache[prov] = (ad && ad.length) ? _surPlace(ad, transformRecord) : []; ad = null;
                                                                     delete S.asCache[prov];
-                                                                    if (S.asTCache[prov].length) _idbPut(kA, S.asTCache[prov]);
                                                                 }
-
-            if (!S.asLogTCache[prov]) {
-                var ald = S.asLogCache[prov];
-                S.asLogTCache[prov] = (ald && ald.length) ? ald.map(transformRecord) : [];
-                delete S.asLogCache[prov];
-            }
 
             /* Une autre province a été choisie entre-temps : celle-ci reste en cache, sans s'afficher. */
             if (S.filters.province && S.filters.province !== prov) return;
             S.fosaData = S.fosaTCache[prov];
             S.asData = S.asTCache[prov];
-            S.asLogData = S.asLogTCache[prov];
+            if (S.asLogProv !== prov) { S.asLogProv = null; S.asLogData = []; }
+
+            /* Deux provinces au plus en mémoire : au-delà de quelques-unes, la page se bloquait.
+               Les autres se relisent depuis le cache du navigateur. */
+            S.provVues = [prov].concat(S.provVues.filter(function (p) { return p !== prov; })).slice(0, 2);
+            [S.fosaTCache, S.asTCache, S.fosaCache, S.asCache].forEach(function (c) {
+                Object.keys(c).forEach(function (p) { if (S.provVues.indexOf(p) < 0) delete c[p]; });
+            });
 
             /* Utiliser le niveau le plus fin disponible */
             if (S.fosaData.length) S.data = S.fosaData;
@@ -2536,13 +2484,15 @@
 
         /* Changement de province. Tant que ses données ne sont pas là : un message, ni zéros
            ni chiffres de la province précédente. Seule la dernière demande s'affiche. */
-        var _demandeProv = 0;
+        var _demandeProv = 0, _ctrlProv = null;
         function chargerProvince(etat) {
             var n = ++_demandeProv, pc = document.getElementById('PC');
             if (!S.attente) S.hPage = pc ? pc.offsetHeight : 0; /* même hauteur : la page ne remonte pas */
+            if (_ctrlProv) _ctrlProv.abort(); /* la province abandonnée ne ralentit plus la suivante */
+            _ctrlProv = window.AbortController ? new AbortController() : null;
             S.attente = true; S.echec = false;
             sp(50, 'Chargement province...', etat); render();
-            return loadProvinceData(S.filters.province).then(function () {
+            return loadProvinceData(S.filters.province, _ctrlProv && _ctrlProv.signal).then(function () {
                 if (n !== _demandeProv) return;
                 S.attente = false;
                 computeCascade(null); rFlt(); apFlt(); render();
@@ -2552,6 +2502,25 @@
                 console.error(e); S.echec = true;
                 sp(0, 'Téléchargement interrompu', '❌ Erreur'); render();
             });
+        }
+
+        /* Logistique d'une seule aire de santé : son fichier (jusqu'à 10 Mo) se télécharge
+           quand on l'ouvre, pas à chaque changement de province. Vrai = encore attendu. */
+        function _logASAttendu() {
+            var p = S.filters.province;
+            if (TABS[S.tab].id !== 'log' || _userLvl() !== 'as' || S.asLogProv === p || !S.asLogIndex[p]) return false;
+            if (!S.echec && S.asLogEnCours !== p) {
+                S.asLogEnCours = p;
+                fetchGzip('./data_as/dashboard/by_as/' + S.asLogIndex[p]).then(function (d) {
+                    if (S.filters.province === p) { S.asLogData = _surPlace(d || [], transformRecord); S.asLogProv = p; }
+                }).catch(function () {
+                    if (S.filters.province === p) S.echec = true;
+                }).then(function () {
+                    if (S.asLogEnCours === p) S.asLogEnCours = null;
+                    if (TABS[S.tab].id === 'log' && !S.attente) render();
+                });
+            }
+            return true;
         }
 
         /* ═══ CASCADING FILTERS ═══ */
@@ -3830,7 +3799,7 @@
             else if (S.filters.period.length > 1) { var _ps = S.filters.period.slice().sort(); _perLbl = mL(_ps[0]) + ' \u2013 ' + mL(_ps[_ps.length - 1]); }
             if (_perLbl) _ctxParts.push('P\u00e9riode: ' + _perLbl);
             db.appendChild(E('div', 'st', '<span>' + ((window.PEV_ICO && window.PEV_ICO(pg.ic)) || pg.ic) + '</span> ' + pg.t + ' <span style="font-size:11.5px;font-weight:400;color:#fff;opacity:.92;margin-left:12px">' + _ctxParts.join(' | ') + '</span>'));
-            var _att = (!S.loaded || S.attente) && /^(oqd|vacc|log|dl)$/.test(tab.id);
+            var _att = ((!S.loaded || S.attente) && /^(oqd|vacc|log|dl)$/.test(tab.id)) || (S.loaded && _logASAttendu());
             var _avis = !_att && /^(oqd|vacc|log)$/.test(tab.id) && _avisIncomplet();
             if (_avis) db.appendChild(_avis);
             var ct = E('div', '', ''); ct.id = 'PC'; db.appendChild(ct);
