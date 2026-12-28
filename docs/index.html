@@ -1954,7 +1954,7 @@
             BCG: 'BCG (0-11 mois)', VPO0: 'VPO0 (0-11 mois)', DTC1: 'DTC1/Penta1 (0-11 mois)', VPO1: 'VPO1 (0-11 mois)', ROTA1: 'ROTA1 (0-11 mois)',
             PCV13_1: 'PCV13-1 (0-11 mois)', DTC2: 'DTC2/Penta2 (0-11 mois)', VPO2: 'VPO2 (0-11 mois)', ROTA2: 'ROTA2 (0-11 mois)', PCV13_2: 'PCV13-2 (0-11 mois)',
             DTC3: 'DTC3/Penta3 (0-11 mois)', VPO3: 'VPO3 (0-11 mois)', VPI1: 'VPI1 (0-11 mois)', ROTA3: 'ROTA3 (0-11 mois)', PCV13_3: 'PCV13-3 (0-11 mois)',
-            VAR1: 'VAR1 (0-11 mois)', VPI2: 'VPI2 (0-11 mois)', VAA: 'VAA (0-11 mois)', VAR2: 'VAR2 (12-23 mois)', TD: 'Td 2+',
+            VAR1: 'VAR1/RR1 (0-11 mois)', VPI2: 'VPI2 (0-11 mois)', VAA: 'VAA (0-11 mois)', VAR2: 'VAR2/RR2 (12-23 mois)', TD: 'Td 2+',
             VAP1: 'VAP1 (0-11 mois)', VAP2: 'VAP2 (0-11 mois)', VAP3: 'VAP3 (0-11 mois)', VAP4: 'VAP4 (15 mois)'
         };
 
@@ -1967,6 +1967,8 @@
             TD: 'Td_2_plus',
             VAP1: 'VAP1_0_11', VAP2: 'VAP2_0_11', VAP3: 'VAP3_0_11', VAP4: 'VAP4_12_23'
         };
+        /* Vaccins de la naissance et de la grossesse : cible = naissances vivantes. */
+        function _cibleNV(ag) { return ag === 'BCG' || ag === 'VPO0' || ag === 'TD'; }
 
         var SAME_AGE = [
             { age: 'Naissance', v: ['BCG', 'VPO0'] },
@@ -2380,7 +2382,7 @@
                     function _badgeVAP(prov) { var z = (S.vapZones || {})[prov]; return z ? 'VAP : ' + Object.keys(z).length + ' zones' : 'Province VAP'; }
                     function _noteVAP(prov) {
                         var z = Object.keys((S.vapZones || {})[prov] || {});
-                        return z.length && _computeIsVAP(prov) ? ' VAP : introduit dans ' + z.length + ' zones (' + z.map(_cn).sort().join(', ') + ') ; couverture calculée sur ces zones seulement.' : '';
+                        return z.length && _computeIsVAP(prov) ? ' VAP : introduit dans ' + z.length + ' zones (' + z.map(_cn).sort().join(', ') + ') ; cible : toute la population choisie, comme pour les autres vaccins.' : '';
                     }
                     /* Une ligne compte plus de 300 champs. Ajoutés un à un, ils occupent 12,5 Ko par
                        ligne en mémoire (575 Mo pour Kinshasa) et la page finissait par se figer ;
@@ -3495,7 +3497,7 @@
         function _cxDispo(recs, p) { var rupT = 0, nonT = 0; recs.forEach(function (r) { var rcv = Number(r[p + '_re_ues']) || 0, sf = Number(r[p + '_stock_fin']) || 0, cmm = Number(r[p + '_cmm']) || 0, rup = Math.max(0, Number(r[p + '_jours_rupture']) || 0); if (!(rcv > 0 || sf > 0 || cmm > 0 || rup > 0)) return; rupT += rup; nonT += Math.max(0, 30 - rup); }); return (rupT + nonT) > 0 ? nonT / (rupT + nonT) * 100 : null; }
         function _cxMean(recs, f) { if (!recs.length) return null; var s = 0, n = 0; recs.forEach(function (r) { var v = r[f]; if (v != null && isFinite(v)) { s += Number(v); n++; } }); return n ? s / n : null; }
         function _cxGrp(recs, fn) { var g = {}, order = []; recs.forEach(function (r) { var k = fn(r) || ''; if (!g[k]) { g[k] = []; order.push(k); } g[k].push(r); }); g._order = order; return g; }
-        function _cxCvAg(recs, tg, ag) { var f = _CX_AGFIELD[ag]; var den = (ag === 'BCG' || ag === 'TD') ? tg.nv : tg.ns; var d = _cxSum(recs, f); return den > 0 ? d / den * 100 : null; }
+        function _cxCvAg(recs, tg, ag) { var f = _CX_AGFIELD[ag]; var den = _cibleNV(ag) ? tg.nv : tg.ns; var d = _cxSum(recs, f); return den > 0 ? d / den * 100 : null; }
         function _cxCv1(recs, tg) { return tg.ns > 0 ? _cxSum(recs, 'DTC1_0_11') / tg.ns * 100 : null; }
         function _cxAbanDTC(recs) { var d1 = _cxSum(recs, 'DTC1_0_11'), d3 = _cxSum(recs, 'DTC3_0_11'); return d1 > 0 ? (d1 - d3) / d1 * 100 : null; }
         function _cxAbanVAR(recs) { var b = _cxSum(recs, 'BCG_0_11'), v = _cxSum(recs, 'VAR1_0_11'); return b > 0 ? (b - v) / b * 100 : null; }
@@ -6962,7 +6964,7 @@
         var _PEV_COEF = 11.77; /* coefficient PEV de cohorte cumulée (legacy, conservé pour compat) */
         /* Taux annuels OMS / PEV-RDC appliqués à la population totale de l'AS pour calculer
            la cible mensuelle (cohérent avec les calculs manuels DHIS2 dans Excel) :
-             Cible NV mensuelle = Pop × 4,00% / 12   (naissances vivantes — BCG, Td 2+)
+             Cible NV mensuelle = Pop × 4,00% / 12   (naissances vivantes — BCG, VPO0, Td 2+)
              Cible NS mensuelle = Pop × 3,49% / 12   (nourrissons survivants — DTC, VPO, …) */
         var _PEV_NV_RATE = 0.04;
         var _PEV_NS_RATE = 0.0349;
@@ -7211,7 +7213,7 @@
            Cela garantit une équivalence stricte avec le calcul manuel sur Excel. */
         function _cvTargets(recs, n_periods, dedupKey) {
             var key = dedupKey || '_ZS';
-            var seen = {}, pop = 0, popVAP = 0;
+            var seen = {}, pop = 0;
             recs.forEach(function (r) {
                 /* Clé '_AS' → composite Province|Antenne|ZS|AS : des AS homonymes
                    dans des ZS différentes sont des entités DISTINCTES (Kinshasa :
@@ -7222,21 +7224,17 @@
                 if (!seen[k]) {
                     seen[k] = 1;
                     pop += Number(r.Pop_par_AS) || 0;
-                    if (_zoneVAP(r._Province, r._ZS)) popVAP += Number(r.Pop_par_AS) || 0;
                 }
             });
             var nv_ann = pop * _PEV_NV_RATE;
             var ns_ann = pop * _PEV_NS_RATE;
-            return { pop: pop, nv: nv_ann * n_periods / 12, ns: ns_ann * n_periods / 12, nsVAP: popVAP * _PEV_NS_RATE * n_periods / 12, nv_ann: nv_ann, ns_ann: ns_ann };
+            return { pop: pop, nv: nv_ann * n_periods / 12, ns: ns_ann * n_periods / 12, nv_ann: nv_ann, ns_ann: ns_ann };
         }
 
         /* Somme d'un champ numérique sur des enregistrements bruts */
         function _cvSum(recs, field) {
-            var vap = /^VAP/.test(field);
-            return recs.reduce(function (s, r) { return vap && !_zoneVAP(r._Province, r._ZS) ? s : s + (Number(r[field]) || 0); }, 0);
+            return recs.reduce(function (s, r) { return s + (Number(r[field]) || 0); }, 0);
         }
-        /* Cible NS d'un antigène : pour le VAP, celle des seules zones où il est introduit. */
-        function _cvNS(tgt, ag) { return /^VAP/.test(ag) ? tgt.nsVAP : tgt.ns; }
 
         /* Zéro-dose et enfants sous-vaccinés — formule PÉRIODE au niveau du TOTAL
            fourni : ZD = max(0, NS_période − Penta1_période).
@@ -7420,8 +7418,8 @@
                     ags3.forEach(function (ag) {
                         var field = AG_FIELD_MAP[ag]; if (!field) return;
                         var doses = _cvSum(cvFlt, field);
-                        var useNV = (ag === 'BCG' || ag === 'TD');
-                        var tgt = useNV ? tgts.nv : _cvNS(tgts, ag);
+                        var useNV = _cibleNV(ag);
+                        var tgt = useNV ? tgts.nv : tgts.ns;
                         var cvPct = tgt > 0 ? doses / tgt * 100 : null;
                         var cvc = _cvColor(cvPct) || '#888';
                         bh += '<div style="display:flex;justify-content:space-between;padding:3px 0;border-bottom:1px solid #f0f0f0;gap:8px">';
@@ -7439,7 +7437,7 @@
                 bh += '<div style="display:flex;justify-content:space-between;padding:3px 0"><span style="font-size:11px">Td 2+</span><span style="font-size:12px;font-weight:700;color:' + (_cvColor(tdCV) || '#888') + '">' + (tdCV !== null ? tdCV.toFixed(1) + '%' : '–') + '</span></div>';
                 bh += '</div></div></div>';
                 calBox.innerHTML += bh;
-                calBox.innerHTML += '<p style="font-size:10px;color:#666;margin:6px 0 0"><em>BCG et Td : dénominateur = Cible NV. Tous autres antigènes : dénominateur = Cible NS. VAP uniquement pour provinces ayant introduit le vaccin.' + _noteVAP(f.province) + '</em></p>';
+                calBox.innerHTML += '<p style="font-size:10px;color:#666;margin:6px 0 0"><em>BCG, VPO0 et Td : dénominateur = Cible NV. Tous autres antigènes : dénominateur = Cible NS. VAR2/RR2 et VAP4 : doses de 12-23 mois. VAP uniquement pour provinces ayant introduit le vaccin.' + _noteVAP(f.province) + '</em></p>';
                 c.appendChild(calBox);
 
                 /* ── Tableau principal des couvertures vaccinales ──
@@ -7464,8 +7462,8 @@
                         if (ag === 'BCG') ouBCG = doses;
                         if (ag === 'VAR1') ouV1 = doses;
                         if (ag === 'VAR2') ouV2 = doses;
-                        var useNV = (ag === 'BCG' || ag === 'TD');
-                        var den = useNV ? tgt.nv : _cvNS(tgt, ag);
+                        var useNV = _cibleNV(ag);
+                        var den = useNV ? tgt.nv : tgt.ns;
                         var cvPct = den > 0 ? doses / den * 100 : null;
                         var st = cvPct !== null ? 'background:' + _cvColor(cvPct) + ';color:#fff;text-align:right' : 'text-align:right;color:#bbb';
                         cells += '<td style="' + st + '">' + (cvPct !== null ? cvPct.toFixed(1) + '%' : '–') + '</td>';
@@ -7762,8 +7760,8 @@
                         agKeys = agKeys.filter(_agSel);
                         var cvVals = agKeys.map(function (ag) {
                             var field = AG_FIELD_MAP[ag]; if (!field) return 0;
-                            var useNV = (ag === 'BCG' || ag === 'TD');
-                            var den = useNV ? tgts.nv : _cvNS(tgts, ag);
+                            var useNV = _cibleNV(ag);
+                            var den = useNV ? tgts.nv : tgts.ns;
                             return den > 0 ? +(_cvSum(cvFlt, field) / den * 100).toFixed(1) : 0;
                         });
                         S.charts.cvChart1 = new Chart(x1, {
@@ -7855,11 +7853,11 @@
                         { ag: 'VPO3', lbl: 'VPO 3', useNV: false, col: '#00838f' },
                         { ag: 'PCV13_3', lbl: 'PCV13-3', useNV: false, col: '#6a1b9a' },
                         { ag: 'ROTA3', lbl: 'ROTA 3', useNV: false, col: '#e65100' },
-                        { ag: 'VAR1', lbl: 'VAR 1', useNV: false, col: '#c62828' },
+                        { ag: 'VAR1', lbl: 'VAR 1/RR 1', useNV: false, col: '#c62828' },
                         { ag: 'VAA', lbl: 'VAA', useNV: false, col: '#4e342e' },
                         { ag: 'VPI1', lbl: 'VPI 1', useNV: false, col: '#37474f' },
                         { ag: 'VPI2', lbl: 'VPI 2', useNV: false, col: '#546e7a' },
-                        { ag: 'VAR2', lbl: 'VAR 2 (12-23m)', useNV: false, col: '#880e4f' },
+                        { ag: 'VAR2', lbl: 'VAR 2/RR 2 (12-23m)', useNV: false, col: '#880e4f' },
                         { ag: 'TD', lbl: 'Td 2+ (FAP)', useNV: true, col: '#bf360c' }
                     ].filter(function (g) { return _agSel(g.ag); });
                     GR_AGS.forEach(function (gag, gi2) {
@@ -8151,10 +8149,10 @@
                     bh += '<div style="padding:8px 10px">';
                     ags3.forEach(function (ag) {
                         var field = AG_FIELD_MAP[ag]; if (!field) return;
-                        var useNV = (ag === 'BCG' || ag === 'TD');
+                        var useNV = _cibleNV(ag);
                         var dC = _cvSum(curFlt, field), dP = _cvSum(prevFlt, field);
-                        var tC = useNV ? curT.nv : _cvNS(curT, ag);
-                        var tP = useNV ? prevT.nv : _cvNS(prevT, ag);
+                        var tC = useNV ? curT.nv : curT.ns;
+                        var tP = useNV ? prevT.nv : prevT.ns;
                         var cC = tC > 0 ? dC / tC * 100 : null;
                         var cP = tP > 0 ? dP / tP * 100 : null;
                         var col1 = _cvColor(cC) || '#888';
@@ -8197,7 +8195,7 @@
                     var ouD1P = 0, ouD3P = 0, ouBCGP = 0, ouV1P = 0, ouV2P = 0;
                     ags.forEach(function (ag) {
                         var field = AG_FIELD_MAP[ag];
-                        var useNV = (ag === 'BCG' || ag === 'TD');
+                        var useNV = _cibleNV(ag);
                         /* Période précédente (gauche) */
                         var dosesP = field ? _cvSum(recsP, field) : 0;
                         if (ag === 'DTC1') ouD1P = dosesP;
@@ -8205,7 +8203,7 @@
                         if (ag === 'BCG') ouBCGP = dosesP;
                         if (ag === 'VAR1') ouV1P = dosesP;
                         if (ag === 'VAR2') ouV2P = dosesP;
-                        var denP = useNV ? tgtP.nv : _cvNS(tgtP, ag);
+                        var denP = useNV ? tgtP.nv : tgtP.ns;
                         var cvPctP = denP > 0 ? dosesP / denP * 100 : null;
                         var stP = cvPctP !== null ? 'background:' + _cvColor(cvPctP) + ';color:#fff;text-align:right' : 'text-align:right;color:#bbb';
                         cells += '<td style="' + stP + '">' + (cvPctP !== null ? cvPctP.toFixed(1) + '%' : '–') + '</td>';
@@ -8216,7 +8214,7 @@
                         if (ag === 'BCG') ouBCGC = dosesC;
                         if (ag === 'VAR1') ouV1C = dosesC;
                         if (ag === 'VAR2') ouV2C = dosesC;
-                        var denC = useNV ? tgtC.nv : _cvNS(tgtC, ag);
+                        var denC = useNV ? tgtC.nv : tgtC.ns;
                         var cvPctC = denC > 0 ? dosesC / denC * 100 : null;
                         var stC = cvPctC !== null ? 'background:' + _cvColor(cvPctC) + ';color:#fff;text-align:right' : 'text-align:right;color:#bbb';
                         cells += '<td style="' + stC + '">' + (cvPctC !== null ? cvPctC.toFixed(1) + '%' : '–') + '</td>';
@@ -8593,7 +8591,7 @@
                         var x = document.getElementById('cmpGr_' + ag);
                         if (!x) return;
                         var field = AG_FIELD_MAP[ag]; if (!field) return;
-                        var useNV = (ag === 'BCG' || ag === 'TD');
+                        var useNV = _cibleNV(ag);
                         var lbls = [], curVals = [], prevVals = [];
                         orgNames.slice(0, 25).forEach(function (ou) {
                             var rC = orgG[ou] || [], rP = orgGPrev[ou] || [];
@@ -8789,7 +8787,7 @@
                     (hasAjust
                         ? '<p style="font-size:11px;color:#1a237e;margin:6px 0 0">📂 Source ajustée : <code>data/cibles_ajustees/' + selYear + '.json</code> · ' + tgtAj.nMatched + '/' + tgtAj.nTotal + ' ZS appariées</p>'
                         : '<p style="font-size:11px;color:#b45309;margin:6px 0 0">⚠️ Aucune cible ajustée disponible pour ' + selYear + ' (fichier <code>data/cibles_ajustees/' + selYear + '.json</code> absent). Seule la partie administrative est affichée. Importez le fichier via <code>scripts/import_cibles_ajustees.py</code> pour activer l\'analyse ajustée.</p>') +
-                    '<p style="font-size:10px;color:#888;margin:4px 0 0"><em>Dénominateur ajusté : Naissances vivantes ajustées (BCG, Td) ou Nourrissons survivants ajustés (autres antigènes). Niveaux disponibles : Province → Antenne PEV → Zone de Santé.</em></p>';
+                    '<p style="font-size:10px;color:#888;margin:4px 0 0"><em>Dénominateur ajusté : Naissances vivantes ajustées (BCG, VPO0, Td) ou Nourrissons survivants ajustés (autres antigènes). Niveaux disponibles : Province → Antenne PEV → Zone de Santé.</em></p>';
                 c.appendChild(hdr);
 
                 /* ── KPI top : populations / cibles admin vs ajustées ── */
@@ -9500,10 +9498,10 @@
                     { ag: 'PCV13_3', lbl: 'PCV-13 3', useNV: false },
                     { ag: 'ROTA3', lbl: 'ROTA 3', useNV: false },
                     { ag: 'VPI1', lbl: 'VPI 1', useNV: false },
-                    { ag: 'VAR1', lbl: 'VAR 1', useNV: false },
+                    { ag: 'VAR1', lbl: 'VAR 1/RR 1', useNV: false },
                     { ag: 'VPI2', lbl: 'VPI 2', useNV: false },
                     { ag: 'VAA', lbl: 'VAA', useNV: false },
-                    { ag: 'VAR2', lbl: 'VAR 2 (12-23m)', useNV: false },
+                    { ag: 'VAR2', lbl: 'VAR 2/RR 2 (12-23m)', useNV: false },
                     { ag: 'TD', lbl: 'Td 2+ (FAP)', useNV: true }
                 ];
                 if (isVAPprov) ALL_AGS = ALL_AGS.concat([
@@ -9541,7 +9539,7 @@
                 /* ── Bloc par antigène (chart + table style Excel) ── */
                 ALL_AGS.forEach(function (agObj) {
                     var field = AG_FIELD_MAP[agObj.ag]; if (!field) return;
-                    var annualTarget = agObj.useNV ? annualTgts.nv : _cvNS(annualTgts, agObj.ag);
+                    var annualTarget = agObj.useNV ? annualTgts.nv : annualTgts.ns;
                     if (!annualTarget) return;
 
                     /* Doses mensuelles — _YM stocké au format 'YYYYMM' (sans tiret) */
@@ -10414,7 +10412,7 @@
                     "- INDICATEURS OFFICIELS (~1 570, voie prioritaire) : leurs noms sont préfixés par domaine : 1a-Banque de sang, 1b-Bucco-dentaire/Noma, 1c-Communication, 1d-Consultation curative, 1e-Diabète, 1f-Campagnes, 1g-Démographie, 1i-Financement, 1k-Hospitalisation, 1l-Interventions communautaires, 1m-Laboratoire, 1n-Lèpre/Pian/UB, 1p-Nutrition, 1q-Paludisme, 1r-Planification Familiale, 1t-Ressources Humaines, 1u-Santé de la mère, 1v-Santé du nouveau-né, 1w-Santé mentale, 1x-Santé oculaire, 1y-Surveillance épidémiologique, 1z-Tuberculose, 2a-Vaccination, 2b-VIH/IST, 2c-Violences Basées sur le Genre, 2i-Cancers, 2j-Diarrhée, 2k-Gestion des médicaments, 2l-Imagerie, 2m-Management, 2n-Oxygénothérapie/Pneumonie ; plus IDSR (taux d'attaque /100 000 et létalité hebdomadaires), cartes de score (Malaria, SRMNEA) et campagnes.",
                     "- DÉCOUVERTE d'un indicateur : indicators.json?filter=name:ilike:<mot-clé>&fields=id,name,numerator,denominator,indicatorType&pageSize=50 — la recherche par NOM est la plus fiable (le filtre par groupe ne voit qu'une partie des groupes) : 'couverture', 'paludisme', 'tuberculose', 'CPN', 'accouchement', 'ARV', 'létalité', 'abandon'…",
                     "- CALCUL d'un indicateur : laisse DHIS2 le faire — interroge l'indicateur directement dans analytics (dimension=dx:<UID_indicateur>&dimension=pe:…&dimension=ou:…) : la valeur renvoyée a déjà la formule officielle appliquée (numérateur/dénominateur × facteur du type : Percentage ×100, Per 100 000 ×100000, Number ×1). ⚠ Requête lourde côté serveur : UN SEUL indicateur par appel analytics ; si l'appel expire ou échoue (erreur 5xx), REPLI IMMÉDIAT : prends les dataElements du numerator/denominator de sa formule (légers) et calcule toi-même — pour comparer plusieurs séries ou indicateurs, c'est aussi la voie à privilégier.",
-                    "- LECTURE DES FORMULES (numerator/denominator) : sommes de #{UID_élément} ou #{UID_élément.UID_combo} ; R{UID_dataset.ACTUAL_REPORTS}/EXPECTED_REPORTS/ACTUAL_REPORTS_ON_TIME = rapports soumis/attendus/à temps ; dénominateur souvent #{WLSKVyA8LoY} (population) × coefficient : 0,04 = grossesses/naissances vivantes attendues (maternité, SP, BCG, Td), 0,0349 = nourrissons survivants 0-11 mois (vaccins nourrisson), 0,149 = 12-59 mois, 0,113 = 24-59 mois, 0,057 = 6-23 mois.",
+                    "- LECTURE DES FORMULES (numerator/denominator) : sommes de #{UID_élément} ou #{UID_élément.UID_combo} ; R{UID_dataset.ACTUAL_REPORTS}/EXPECTED_REPORTS/ACTUAL_REPORTS_ON_TIME = rapports soumis/attendus/à temps ; dénominateur souvent #{WLSKVyA8LoY} (population) × coefficient : 0,04 = grossesses/naissances vivantes attendues (maternité, SP, BCG, VPO0, Td), 0,0349 = nourrissons survivants 0-11 mois (vaccins nourrisson), 0,149 = 12-59 mois, 0,113 = 24-59 mois, 0,057 = 6-23 mois.",
                     "- COMPLÉTUDE/PROMPTITUDE : dimension=dx:<UID_dataset>.REPORTING_RATE dans analytics (ex. ahT7ysZZ913.REPORTING_RATE = complétude du formulaire A-Edition 2025) et <UID_dataset>.REPORTING_RATE_ON_TIME pour la promptitude ; indicateurs globaux officiels : L3KahLq4YFo (complétude globale des rapports ESS, 11 formulaires) et bnyWMbmL5IR (promptitude globale).",
                     "- ⛔⛔ « ND » / « non rapporté dans DHIS2 » EST INTERDIT tant que tu n'as pas fait LES TROIS vérifications : (1) l'INDICATEUR calculé — indicators.json?filter=name:ilike:<terme>&fields=id,name,numerator,denominator&paging=false ; (2) les ÉLÉMENTS DE DONNÉES BRUTS — dataElements.json?filter=name:ilike:<terme>&fields=id,name&paging=false : PRESQUE TOUT EST LÀ, c'est la source la plus riche ; (3) le DATASET qui les porte (dataSets/<UID>/dataSetElements?paging=false). Cherche par MOTS-CLÉS COURTS et VARIÉS (« séance », « lèpre », « TARV », « rupture »), jamais par le libellé entier du canevas, et attention aux sous-chaînes trompeuses (« eau » est contenu dans « Nouveaux »). Constat réel sur la revue de Maluku I : l'assistant a écrit « ND — non rapporté dans DHIS2 » pour des indicateurs qui AVAIENT des données (coïnfectés TB/VIH sous traitement = 100 % sur les 6 mois de S1 2025 ET S1 2026 ; PNLS_CU_TB/HIV-3.1a = 20 % ; femmes enceintes connaissant leur statut = 11,4 %). C'est une faute grave : le client le voit immédiatement.",
                     "- ⭐ INDICATEUR SANS UID DIRECT → CALCULE-LE depuis les données brutes, en respectant la FORMULE DHIS2. Récupère la définition officielle : indicators.json?filter=id:eq:<UID>&fields=numerator,denominator,numeratorDescription,denominatorDescription — puis remplace chaque #{UID_element} (ou #{UID.UID_combo}) par sa valeur réelle et applique le rapport. Si l'indicateur n'existe pas du tout, reconstitue-le à partir des éléments bruts du canevas concerné. Exemple vérifié : « % des séances de vaccination réalisées » n'existe comme AUCUN indicateur, mais se calcule directement — « B 8.3 Séances réalisées » (lHB57kjRtUz) ÷ « B 8.3 Séances prévues » (s5EUr8GznWY) × 100. N'abandonne un indicateur QUE si ni l'indicateur, ni ses éléments bruts n'existent — et dis alors précisément ce qui manque.",
@@ -10433,7 +10431,7 @@
                     "- Population : élément WLSKVyA8LoY ('Pop. par AS'), valeur MENSUELLE RÉPÉTÉE (identique chaque mois) → prendre UNE valeur par unité et par an (ex. pe:<AAAA>01), JAMAIS la somme des 12 mois.",
                     "- PIÈGE MULTIANNUEL DHIS2 : demande la population ANNÉE PAR ANNÉE, jamais pe:202301;202401;202501 dans un seul appel. Anomalie vérifiée à Kinshasa : l'appel groupé renvoie 16 703 505 pour 2025, contre 16 749 268 dans l'appel 202501 isolé (424 AS). calculer_pev_direct sépare automatiquement les années et expose controle_population_as.",
                     "- COMPTAGES D'ENTITÉS (nombre de ZS/AS/FOSA d'une province, antenne ou ZS) : source = le RÉFÉRENTIEL './data/ou_map.json.gz' (basé UID, aligné sur le DHIS2 — ex. Kinshasa : 427 AS, 2 248 FOSA) — AS = couples (Org3,Org4) distincts (homonymes entre ZS = AS distinctes), FOSA = entrées distinctes. Ne compte JAMAIS les noms distincts dans les agrégats mensuels (ils ne contiennent que les entités ayant rapporté).",
-                    "- CIBLE DE COUVERTURE PEV (convention du dashboard, fonction _cxCvAg) : pour TOUTE couverture vaccinale, quelle que soit la tranche d'âge, la cible de TOUS les antigènes est NS = Pop × 3,49 % par an (÷12 par mois), SAUF BCG et Td : NV = Pop × 4,00 % par an. VAR2 ET VAP4 (15 mois) = MÊME cible NS — c'est la même cohorte 0-11 mois qui atteint 15 mois pour les recevoir. NE JAMAIS utiliser 3,6 % (12-23 mois) ni un autre coefficient d'âge pour une cible PEV. (Doses : prendre la valeur ventilée de la tranche — ex. VAR2 en 12-23 mois, champ VAR2_12_23 — mais la CIBLE reste NS.)",
+                    "- CIBLE DE COUVERTURE PEV (convention du dashboard, fonction _cxCvAg) : pour TOUTE couverture vaccinale, quelle que soit la tranche d'âge, la cible de TOUS les antigènes est NS = Pop × 3,49 % par an (÷12 par mois), SAUF BCG, VPO0 et Td : NV = Pop × 4,00 % par an. VAR = RR : même élément DHIS2, même antigène. VAP1 à VAP4 : cible = toute la population de l'entité, même si le vaccin n'est introduit que dans une partie de ses zones. VAR2 ET VAP4 (15 mois) = MÊME cible NS — c'est la même cohorte 0-11 mois qui atteint 15 mois pour les recevoir. NE JAMAIS utiliser 3,6 % (12-23 mois) ni un autre coefficient d'âge pour une cible PEV. (Doses : prendre la valeur ventilée de la tranche — ex. VAR2 en 12-23 mois, champ VAR2_12_23 — mais la CIBLE reste NS.)",
                     "- CV% annuelle = doses exactes de l'année ÷ (Pop × taux) × 100. Les doses exactes sont la somme des seuls COC d'âge et de stratégie du dashboard ; le tool calculer_pev_direct les porte. Un indicateur officiel ou un dataElement nu peut avoir une agrégation différente et ne remplace jamais cette recette client.",
                     "- UID DOSES — PIÈGE CRITIQUE : un UID dataElement NU est INTERDIT pour une CV PEV, car il additionne d'autres tranches d'âge/catégories. Exemple de l'erreur réelle : dx:i5zmivDIHN8 a donné 304 809 doses VAR2 à Kinshasa 2025, alors que les 5 opérandes 12-23 mois exacts donnent 276 065. VAR2 exact = i5zmivDIHN8.g6mIyKoGIh2 + .QRyK6yxKBU3 + .Rby9Jdri29F + .FCXzheCQXtr + .VrEj0UVVGr4. calculer_pev_direct possède la liste complète pour TOUS les antigènes et filtre aussi les lignes fantômes renvoyées par Analytics : utilise-le, ne reconstruis pas la liste de mémoire.",
                     "- ENFANTS ZÉRO-DOSE (ZD) — recette EXACTE du dashboard (fonctions _cvZDSV/_cvZD) : « ZD » TOUT COURT = ZD ADMIN (cible = population, JAMAIS les cibles ajustées sauf si le client dit explicitement « ajustée »). Formule PÉRIODE avec clamp AU NIVEAU DEMANDÉ : ZD = max(0, NS_période − doses Penta1 exactes de la période), où NS_période = population ANNUELLE dédupliquée × 0,0349 × n_mois/12. Le max(0,…) se fait UNE SEULE FOIS au niveau demandé — JAMAIS par mois et JAMAIS par sous-entité qu'on sommerait ensuite. Population = WLSKVyA8LoY, UNE valeur par AS et par an (pe:AAAA01), jamais la somme des 12 mois. INTERDITS : indicateur officiel concurrent, UID Penta1 nu, clamping mensuel, somme de clamps AS, définition « n'a reçu aucun antigène ». calculer_pev_direct applique tout cela. ZD AJUSTÉE uniquement si le client la nomme : utilise alors SV_ajust local par ZS (fonction _cvZDAjust), car ce n'est pas la ZD administrative directe.",
@@ -10535,7 +10533,7 @@
                     type: 'function',
                     function: {
                         name: 'calculer_pev_direct',
-                        description: "OUTIL OBLIGATOIRE pour toute couverture vaccinale PEV, ECV/enfants complètement vaccinés, évolution de CV, enfants zéro-dose ou enfants sous-vaccinés. Il reproduit automatiquement la méthode du dashboard avec les UID exacts : doses sommées au niveau FOSA, population annuelle WLSKVyA8LoY sommée/dédupliquée au niveau AS, cible NV=4% pour BCG/Td et NS=3,49% pour tous les autres antigènes. ECV utilise M2JQW0H44dI et Proportion ECV = somme ECV de la période / NS de la période ×100. Ne recalcule jamais ces indicateurs manuellement avec requete_dhis2 ou executer_js.",
+                        description: "OUTIL OBLIGATOIRE pour toute couverture vaccinale PEV, ECV/enfants complètement vaccinés, évolution de CV, enfants zéro-dose ou enfants sous-vaccinés. Il reproduit automatiquement la méthode du dashboard avec les UID exacts : doses sommées au niveau FOSA, population annuelle WLSKVyA8LoY sommée/dédupliquée au niveau AS, cible NV=4% pour BCG/VPO0/Td et NS=3,49% pour tous les autres antigènes. ECV utilise M2JQW0H44dI et Proportion ECV = somme ECV de la période / NS de la période ×100. Ne recalcule jamais ces indicateurs manuellement avec requete_dhis2 ou executer_js.",
                         parameters: {
                             type: 'object',
                             properties: {
@@ -11002,7 +11000,7 @@
                dataElement agrégé M2JQW0H44dI. */
             var IA_PEV_ANTIGENES = {
                 BCG: { den: 'nv', field: 'BCG_0_11', dx: ['W25tOXS0rxS.dqydGQFHahb','W25tOXS0rxS.NOHlOxLczjc','W25tOXS0rxS.vbx8t4WAbR8','W25tOXS0rxS.KPDzIsWq7JK','W25tOXS0rxS.oSYTyzezWif','W25tOXS0rxS.Dr4rWTqepnP'] },
-                VPO0: { den: 'ns', field: 'VPO0_0_11', dx: ['f1MiAAIu366.dqydGQFHahb','f1MiAAIu366.NOHlOxLczjc','f1MiAAIu366.vbx8t4WAbR8','f1MiAAIu366.KPDzIsWq7JK','f1MiAAIu366.oSYTyzezWif','f1MiAAIu366.Dr4rWTqepnP'] },
+                VPO0: { den: 'nv', field: 'VPO0_0_11', dx: ['f1MiAAIu366.dqydGQFHahb','f1MiAAIu366.NOHlOxLczjc','f1MiAAIu366.vbx8t4WAbR8','f1MiAAIu366.KPDzIsWq7JK','f1MiAAIu366.oSYTyzezWif','f1MiAAIu366.Dr4rWTqepnP'] },
                 DTC1: { den: 'ns', field: 'DTC1_0_11', dx: ['uNdFg1eymsa.dqydGQFHahb','uNdFg1eymsa.NOHlOxLczjc','uNdFg1eymsa.vbx8t4WAbR8','uNdFg1eymsa.KPDzIsWq7JK','uNdFg1eymsa.oSYTyzezWif','uNdFg1eymsa.Dr4rWTqepnP'] },
                 VPO1: { den: 'ns', field: 'VPO1_0_11', dx: ['j3P9bSnwF12.dqydGQFHahb','j3P9bSnwF12.NOHlOxLczjc','j3P9bSnwF12.vbx8t4WAbR8','j3P9bSnwF12.KPDzIsWq7JK','j3P9bSnwF12.oSYTyzezWif','j3P9bSnwF12.Dr4rWTqepnP'] },
                 ROTA1: { den: 'ns', field: 'ROTA1_0_11', dx: ['TLKusYaKY5A.dqydGQFHahb','TLKusYaKY5A.vbx8t4WAbR8','TLKusYaKY5A.oSYTyzezWif'] },
