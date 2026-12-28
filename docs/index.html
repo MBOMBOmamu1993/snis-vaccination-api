@@ -1938,6 +1938,8 @@
         var C = {
             MA: 11, CT: 0.33, CD: 0.10,
             VAP_PROV: ['Kongo Central', 'Kwango', 'Kwilu', 'Maindombe', 'Equateur', 'Tshuapa', 'Mongala', 'Sud-Ubangi', 'Nord-Ubangi', 'Bas-Uele', 'Haut-Uele', 'Tshopo', 'Maniema', 'Lomami', 'Haut-Lomami', 'Kasai Central'],
+            /* VAP introduit dans une partie de la province seulement (confirmé par le PEV) : ses zones. */
+            VAP_ZS: { 'Sud Kivu': ['Fizi', 'Kimbi Lulenge', 'Lemera', 'Nundu', 'Ruzizi', 'Uvira'] },
             BR: [[90, 20], [80, 16], [70, 12], [60, 8], [50, 4], [0, 0]],
             BA: [[0, 20], [5.01, 16], [10.01, 12], [20.01, 8], [30.01, 4], [50.01, 0]]
         };
@@ -2170,7 +2172,7 @@
         /* Rapport de vaccination ATTENDU ce mois-là (n > 0) : seules ces lignes
            entrent dans la complétude, la promptitude et le % rapportage. */
         function isExp(r) { return r._n > 0; }
-        function isVAP(r) { return r.isVAP || _computeIsVAP(r.org2, r.period); }
+        function isVAP(r) { return r.isVAP || (_computeIsVAP(r.org2, r.period) && _zoneVAP(r.org2, r.org3)); }
         function obAg(r) { return isVAP(r) ? AG.concat(AG_VAP) : AG; }
         function obTotal(r) { return obAg(r).length; }
         function cntRens(r) { var c = 0; obAg(r).forEach(function (a) { if ((Number(r[a + '_f']) || 0) > 0) c++; }); return c; }
@@ -2323,7 +2325,8 @@
                     function _computeIsVAP(prov, ym) {
                         if (!prov) return false;
                         var debut = (S.vapDepuis || {})[prov]; /* province absente de la liste, déduite des données */
-                        if (debut) { /* sans mois précisé : le plus récent de la période choisie */
+                        if (debut) { /* sans mois précisé (écran) : zones choisies, mois le plus récent de la période */
+                            if (!ym && !_choixVAP(prov)) return false;
                             ym = ym || (S.filters.period || []).slice().sort().pop();
                             return !ym || ym >= debut;
                         }
@@ -2339,24 +2342,44 @@
                     /* VAP_PROV est une liste écrite à la main : le VAP a gagné d'autres provinces depuis, et la
                        page cachait leurs doses. On les déduit des données, avec la règle du contrôle des valeurs
                        aberrantes (80 % des zones en rapportent au moins 3 mois). Départ : le premier mois où la
-                       moitié des zones en rapportent. S.vapDepuis = { province: 'AAAAMM' }. */
+                       moitié des zones en rapportent, et le mois suivant aussi : quelques doses isolées ne
+                       suffisent pas. S.vapDepuis = { province: 'AAAAMM' }. */
                     function _detecterVAP(lignes) {
-                        var provs = {}, depuis = {};
-                        S.vapDepuis = {};
+                        var provs = {}, depuis = {}, partiel = {}, tous = {};
+                        S.vapDepuis = {}; S.vapZones = {};
                         lignes.forEach(function (r) {
                             if (!r.org2 || !r.org3) return;
-                            var p = provs[r.org2] || (provs[r.org2] = { zones: {}, mois: {} });
-                            p.zones[r.org3] = (p.zones[r.org3] || 0) + (r.VAP1 > 0 ? 1 : 0);
-                            if (r.VAP1 > 0) p.mois[r.period] = (p.mois[r.period] || 0) + 1;
+                            tous[r.period] = 1;
+                            var p = provs[r.org2] || (provs[r.org2] = {}), z = p[r.org3] || (p[r.org3] = { ant: r.antenne, mois: [] });
+                            if (r.VAP1 > 0) z.mois.push(r.period);
                         });
+                        tous = Object.keys(tous).sort();
                         Object.keys(provs).forEach(function (nom) {
                             if (_computeIsVAP(nom)) return;
-                            var p = provs[nom], zones = Object.keys(p.zones);
-                            if (zones.filter(function (z) { return p.zones[z] >= 3; }).length < 0.8 * zones.length) return;
-                            var debut = Object.keys(p.mois).sort().filter(function (m) { return p.mois[m] >= 0.5 * zones.length; })[0];
+                            var p = provs[nom], zones = Object.keys(p), liste = C.VAP_ZS[_cn(nom)], n = {};
+                            if (zones.filter(function (z) { return p[z].mois.length >= 3; }).length < 0.8 * zones.length) {
+                                if (!liste) return;
+                                zones = zones.filter(function (z) { return liste.indexOf(_cn(z)) >= 0; });
+                                partiel[nom] = {}; zones.forEach(function (z) { partiel[nom][z] = p[z].ant; });
+                            }
+                            zones.forEach(function (z) { p[z].mois.forEach(function (m) { n[m] = (n[m] || 0) + 1; }); });
+                            var debut = tous.filter(function (m, i) { return n[m] >= 0.5 * zones.length && n[tous[i + 1]] >= 0.5 * zones.length; })[0];
                             if (debut) depuis[nom] = debut;
                         });
-                        S.vapDepuis = depuis;
+                        S.vapDepuis = depuis; S.vapZones = partiel;
+                    }
+                    /* Province dont seules certaines zones ont le VAP : S.vapZones = { province: { zone: antenne } }. */
+                    function _zoneVAP(prov, zs) { var z = (S.vapZones || {})[prov]; return !z || zs in z; }
+                    function _choixVAP(prov) { /* la sélection contient-elle une de ces zones ? */
+                        var z = (S.vapZones || {})[prov], f = S.filters;
+                        return !z || Object.keys(z).some(function (n) {
+                            return (!f.zs.length || f.zs.indexOf(n) >= 0) && (!f.antenne.length || f.antenne.indexOf(z[n]) >= 0);
+                        });
+                    }
+                    function _badgeVAP(prov) { var z = (S.vapZones || {})[prov]; return z ? 'VAP : ' + Object.keys(z).length + ' zones' : 'Province VAP'; }
+                    function _noteVAP(prov) {
+                        var z = Object.keys((S.vapZones || {})[prov] || {});
+                        return z.length && _computeIsVAP(prov) ? ' VAP : introduit dans ' + z.length + ' zones (' + z.map(_cn).sort().join(', ') + ') ; couverture calculée sur ces zones seulement.' : '';
                     }
                     /* Une ligne compte plus de 300 champs. Ajoutés un à un, ils occupent 12,5 Ko par
                        ligne en mémoire (575 Mo pour Kinshasa) et la page finissait par se figer ;
@@ -2383,7 +2406,7 @@
                             org2: r._Province || '', org3: r._ZS || '', org4: r._AS || '', org5: r._FOSA || '',
                             antenne: r._Antenne || '', period: r._YM || '',
                             completude: Number(r.comp) || 0, promptitude: Number(r.prompt) || 0,
-                            isVAP: _computeIsVAP(r._Province, r._YM),
+                            isVAP: _computeIsVAP(r._Province, r._YM) && _zoneVAP(r._Province, r._ZS),
                             _n: Number(r.n) || 0, _rap: Number(r.rap) || 0
                         };
 
@@ -7187,7 +7210,7 @@
            Cela garantit une équivalence stricte avec le calcul manuel sur Excel. */
         function _cvTargets(recs, n_periods, dedupKey) {
             var key = dedupKey || '_ZS';
-            var seen = {}, pop = 0;
+            var seen = {}, pop = 0, popVAP = 0;
             recs.forEach(function (r) {
                 /* Clé '_AS' → composite Province|Antenne|ZS|AS : des AS homonymes
                    dans des ZS différentes sont des entités DISTINCTES (Kinshasa :
@@ -7198,17 +7221,21 @@
                 if (!seen[k]) {
                     seen[k] = 1;
                     pop += Number(r.Pop_par_AS) || 0;
+                    if (_zoneVAP(r._Province, r._ZS)) popVAP += Number(r.Pop_par_AS) || 0;
                 }
             });
             var nv_ann = pop * _PEV_NV_RATE;
             var ns_ann = pop * _PEV_NS_RATE;
-            return { pop: pop, nv: nv_ann * n_periods / 12, ns: ns_ann * n_periods / 12, nv_ann: nv_ann, ns_ann: ns_ann };
+            return { pop: pop, nv: nv_ann * n_periods / 12, ns: ns_ann * n_periods / 12, nsVAP: popVAP * _PEV_NS_RATE * n_periods / 12, nv_ann: nv_ann, ns_ann: ns_ann };
         }
 
         /* Somme d'un champ numérique sur des enregistrements bruts */
         function _cvSum(recs, field) {
-            return recs.reduce(function (s, r) { return s + (Number(r[field]) || 0); }, 0);
+            var vap = /^VAP/.test(field);
+            return recs.reduce(function (s, r) { return vap && !_zoneVAP(r._Province, r._ZS) ? s : s + (Number(r[field]) || 0); }, 0);
         }
+        /* Cible NS d'un antigène : pour le VAP, celle des seules zones où il est introduit. */
+        function _cvNS(tgt, ag) { return /^VAP/.test(ag) ? tgt.nsVAP : tgt.ns; }
 
         /* Zéro-dose et enfants sous-vaccinés — formule PÉRIODE au niveau du TOTAL
            fourni : ZD = max(0, NS_période − Penta1_période).
@@ -7348,7 +7375,7 @@
                     '<p style="font-size:12px;color:#555;margin:0">' + scopeLbl +
                     ' — Période : <strong>' + perLbl + '</strong>' +
                     ' — Niveau affiché : <strong>' + gi.label + '</strong>' +
-                    (isVAPprov ? ' &nbsp;<span style="background:#e65100;color:#fff;padding:2px 7px;border-radius:3px;font-size:10px;font-weight:700">Province VAP</span>' : '') +
+                    (isVAPprov ? ' &nbsp;<span style="background:#e65100;color:#fff;padding:2px 7px;border-radius:3px;font-size:10px;font-weight:700">' + _badgeVAP(f.province) + '</span>' : '') +
                     '</p><p style="font-size:10px;color:#888;margin:4px 0 0"><em>Niveaux : National → Province → Antenne PEV → Zone de Santé → Aire de Santé. FOSA exclus (pas de population cible).</em></p>';
                 c.appendChild(hdr);
 
@@ -7393,7 +7420,7 @@
                         var field = AG_FIELD_MAP[ag]; if (!field) return;
                         var doses = _cvSum(cvFlt, field);
                         var useNV = (ag === 'BCG' || ag === 'TD');
-                        var tgt = useNV ? tgts.nv : tgts.ns;
+                        var tgt = useNV ? tgts.nv : _cvNS(tgts, ag);
                         var cvPct = tgt > 0 ? doses / tgt * 100 : null;
                         var cvc = _cvColor(cvPct) || '#888';
                         bh += '<div style="display:flex;justify-content:space-between;padding:3px 0;border-bottom:1px solid #f0f0f0;gap:8px">';
@@ -7411,7 +7438,7 @@
                 bh += '<div style="display:flex;justify-content:space-between;padding:3px 0"><span style="font-size:11px">Td 2+</span><span style="font-size:12px;font-weight:700;color:' + (_cvColor(tdCV) || '#888') + '">' + (tdCV !== null ? tdCV.toFixed(1) + '%' : '–') + '</span></div>';
                 bh += '</div></div></div>';
                 calBox.innerHTML += bh;
-                calBox.innerHTML += '<p style="font-size:10px;color:#666;margin:6px 0 0"><em>BCG et Td : dénominateur = Cible NV. Tous autres antigènes : dénominateur = Cible NS. VAP uniquement pour provinces ayant introduit le vaccin.</em></p>';
+                calBox.innerHTML += '<p style="font-size:10px;color:#666;margin:6px 0 0"><em>BCG et Td : dénominateur = Cible NV. Tous autres antigènes : dénominateur = Cible NS. VAP uniquement pour provinces ayant introduit le vaccin.' + _noteVAP(f.province) + '</em></p>';
                 c.appendChild(calBox);
 
                 /* ── Tableau principal des couvertures vaccinales ──
@@ -7437,7 +7464,7 @@
                         if (ag === 'VAR1') ouV1 = doses;
                         if (ag === 'VAR2') ouV2 = doses;
                         var useNV = (ag === 'BCG' || ag === 'TD');
-                        var den = useNV ? tgt.nv : tgt.ns;
+                        var den = useNV ? tgt.nv : _cvNS(tgt, ag);
                         var cvPct = den > 0 ? doses / den * 100 : null;
                         var st = cvPct !== null ? 'background:' + _cvColor(cvPct) + ';color:#fff;text-align:right' : 'text-align:right;color:#bbb';
                         cells += '<td style="' + st + '">' + (cvPct !== null ? cvPct.toFixed(1) + '%' : '–') + '</td>';
@@ -7735,7 +7762,7 @@
                         var cvVals = agKeys.map(function (ag) {
                             var field = AG_FIELD_MAP[ag]; if (!field) return 0;
                             var useNV = (ag === 'BCG' || ag === 'TD');
-                            var den = useNV ? tgts.nv : tgts.ns;
+                            var den = useNV ? tgts.nv : _cvNS(tgts, ag);
                             return den > 0 ? +(_cvSum(cvFlt, field) / den * 100).toFixed(1) : 0;
                         });
                         S.charts.cvChart1 = new Chart(x1, {
@@ -8022,8 +8049,8 @@
                 var hdr = E('div', 'cb');
                 hdr.innerHTML = '<h3 style="color:#1a237e;margin:0 0 4px">🔁 Analyses comparatives des CV — ' + curLbl + ' vs ' + prevLbl + '</h3>' +
                     '<p style="font-size:12px;color:#555;margin:0">' + scopeLbl + ' — Niveau affiché : <strong>' + gi.label + '</strong>' +
-                    (isVAPprov ? ' &nbsp;<span style="background:#e65100;color:#fff;padding:2px 7px;border-radius:3px;font-size:10px;font-weight:700">Province VAP</span>' : '') +
-                    '</p><p style="font-size:10px;color:#888;margin:4px 0 0"><em>Comparaison automatique avec les mêmes mois de l\'année précédente. Tendances ↑ vert (hausse) / ↓ rouge (baisse).</em></p>';
+                    (isVAPprov ? ' &nbsp;<span style="background:#e65100;color:#fff;padding:2px 7px;border-radius:3px;font-size:10px;font-weight:700">' + _badgeVAP(f.province) + '</span>' : '') +
+                    '</p><p style="font-size:10px;color:#888;margin:4px 0 0"><em>Comparaison automatique avec les mêmes mois de l\'année précédente. Tendances ↑ vert (hausse) / ↓ rouge (baisse).' + _noteVAP(f.province) + '</em></p>';
                 c.appendChild(hdr);
 
                 /* ── Helpers comparatifs ── */
@@ -8125,8 +8152,8 @@
                         var field = AG_FIELD_MAP[ag]; if (!field) return;
                         var useNV = (ag === 'BCG' || ag === 'TD');
                         var dC = _cvSum(curFlt, field), dP = _cvSum(prevFlt, field);
-                        var tC = useNV ? curT.nv : curT.ns;
-                        var tP = useNV ? prevT.nv : prevT.ns;
+                        var tC = useNV ? curT.nv : _cvNS(curT, ag);
+                        var tP = useNV ? prevT.nv : _cvNS(prevT, ag);
                         var cC = tC > 0 ? dC / tC * 100 : null;
                         var cP = tP > 0 ? dP / tP * 100 : null;
                         var col1 = _cvColor(cC) || '#888';
@@ -8177,7 +8204,7 @@
                         if (ag === 'BCG') ouBCGP = dosesP;
                         if (ag === 'VAR1') ouV1P = dosesP;
                         if (ag === 'VAR2') ouV2P = dosesP;
-                        var denP = useNV ? tgtP.nv : tgtP.ns;
+                        var denP = useNV ? tgtP.nv : _cvNS(tgtP, ag);
                         var cvPctP = denP > 0 ? dosesP / denP * 100 : null;
                         var stP = cvPctP !== null ? 'background:' + _cvColor(cvPctP) + ';color:#fff;text-align:right' : 'text-align:right;color:#bbb';
                         cells += '<td style="' + stP + '">' + (cvPctP !== null ? cvPctP.toFixed(1) + '%' : '–') + '</td>';
@@ -8188,7 +8215,7 @@
                         if (ag === 'BCG') ouBCGC = dosesC;
                         if (ag === 'VAR1') ouV1C = dosesC;
                         if (ag === 'VAR2') ouV2C = dosesC;
-                        var denC = useNV ? tgtC.nv : tgtC.ns;
+                        var denC = useNV ? tgtC.nv : _cvNS(tgtC, ag);
                         var cvPctC = denC > 0 ? dosesC / denC * 100 : null;
                         var stC = cvPctC !== null ? 'background:' + _cvColor(cvPctC) + ';color:#fff;text-align:right' : 'text-align:right;color:#bbb';
                         cells += '<td style="' + stC + '">' + (cvPctC !== null ? cvPctC.toFixed(1) + '%' : '–') + '</td>';
@@ -8756,7 +8783,7 @@
                     ' — Période : <strong>' + perLbl + '</strong>' +
                     ' — Année : <strong>' + selYear + '</strong>' +
                     ' — Niveau affiché : <strong>' + giDisp.label + '</strong>' +
-                    (isVAPprov ? ' &nbsp;<span style="background:#e65100;color:#fff;padding:2px 7px;border-radius:3px;font-size:10px;font-weight:700">Province VAP</span>' : '') +
+                    (isVAPprov ? ' &nbsp;<span style="background:#e65100;color:#fff;padding:2px 7px;border-radius:3px;font-size:10px;font-weight:700">' + _badgeVAP(f.province) + '</span>' : '') +
                     '</p>' +
                     (hasAjust
                         ? '<p style="font-size:11px;color:#1a237e;margin:6px 0 0">📂 Source ajustée : <code>data/cibles_ajustees/' + selYear + '.json</code> · ' + tgtAj.nMatched + '/' + tgtAj.nTotal + ' ZS appariées</p>'
@@ -9502,7 +9529,8 @@
                     : (gi.scopeLabel || 'Niveau') + ' : <strong>' + scopeName + '</strong>';
                 var hdr = E('div', 'cb');
                 hdr.innerHTML = '<h3 style="color:#1b2480;margin:0 0 4px">📈 Courbes de suivi des couvertures vaccinales</h3>' +
-                    '<p style="font-size:12px;color:#555;margin:0">' + scopeLbl + ' — Année : <strong style="color:#dc2626">' + activeYear + '</strong></p>';
+                    '<p style="font-size:12px;color:#555;margin:0">' + scopeLbl + ' — Année : <strong style="color:#dc2626">' + activeYear + '</strong></p>' +
+                    (_noteVAP(f.province) ? '<p style="font-size:10px;color:#888;margin:4px 0 0"><em>' + _noteVAP(f.province) + '</em></p>' : '');
                 c.appendChild(hdr);
 
                 /* Pré-index yearData par _YM (format 'YYYYMM') pour éviter un re-filter par mois × antigène */
@@ -9512,7 +9540,7 @@
                 /* ── Bloc par antigène (chart + table style Excel) ── */
                 ALL_AGS.forEach(function (agObj) {
                     var field = AG_FIELD_MAP[agObj.ag]; if (!field) return;
-                    var annualTarget = agObj.useNV ? annualTgts.nv : annualTgts.ns;
+                    var annualTarget = agObj.useNV ? annualTgts.nv : _cvNS(annualTgts, agObj.ag);
                     if (!annualTarget) return;
 
                     /* Doses mensuelles — _YM stocké au format 'YYYYMM' (sans tiret) */
