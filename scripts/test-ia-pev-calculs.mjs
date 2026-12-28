@@ -54,6 +54,7 @@ vm.runInContext(match[0], sandbox);
 assert.equal(sandbox.IA_PEV_ANTIGENES.VAR2.field, 'VAR2_12_23');
 assert.equal(sandbox.IA_PEV_ANTIGENES.VAR2.dx.length, 5);
 assert.ok(sandbox.IA_PEV_ANTIGENES.VAR2.dx.every((uid) => uid.startsWith('i5zmivDIHN8.')), 'VAR2 doit utiliser uniquement les COC 12-23 mois');
+assert.equal(sandbox.IA_PEV_ANTIGENES.VPO0.den, 'nv');
 assert.equal(sandbox.IA_PEV_ANTIGENES.ECV.den, 'ns');
 assert.deepEqual(Array.from(sandbox.IA_PEV_ANTIGENES.ECV.dx), ['M2JQW0H44dI']);
 
